@@ -99,11 +99,14 @@ impl Access {
         {
             return Err("Adresse und persönlichen Schlüssel prüfen.".into());
         }
-        static TLS: std::sync::Once = std::sync::Once::new();
-        TLS.call_once(|| {
-            let _ = rustls::crypto::ring::default_provider().install_default();
-        });
+        use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
         let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(
+                TlsConfig::builder()
+                    .provider(TlsProvider::NativeTls)
+                    .root_certs(RootCerts::PlatformVerifier)
+                    .build(),
+            )
             .proxy(None)
             .max_redirects(0)
             .timeout_global(Some(Duration::from_secs(90)))
