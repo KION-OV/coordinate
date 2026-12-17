@@ -9,7 +9,11 @@ impl Stand {
     pub(super) fn signature(&self) -> String {
         hash(&serde_json::to_vec(&(&self.models, self.rule, &self.classes, self.target)).unwrap())
     }
+    #[cfg(test)]
     pub(super) fn run_checks(&mut self, p: &Plan) -> R<()> {
+        self.calculate(p, &std::sync::atomic::AtomicBool::new(false))
+    }
+    pub(super) fn calculate(&mut self, p: &Plan, stop: &std::sync::atomic::AtomicBool) -> R<()> {
         self.validate(p)?;
         if !self.ready() {
             return Err("Bezugspunkte und Bestätigung fehlen.".into());
@@ -22,28 +26,50 @@ impl Stand {
             .map(|q| (q.hits[0].models.clone(), q.hits[0].pair.clone()))
             .collect();
         let mut measured = BTreeMap::new();
-        let mut count = 0;
+        let mut count = 0usize;
         for i in 0..3 {
             for j in i + 1..3 {
                 let (l, r) = (&self.models[i], &self.models[j]);
                 let models = [l.name.clone(), r.name.clone()];
+                let mut right_bodies: Vec<_> =
+                    r.bodies.iter().map(|b| r.placed(b)).enumerate().collect();
+                right_bodies.sort_by(|a, b| a.1.lo[0].total_cmp(&b.1.lo[0]));
+                let monitored: HashSet<_> = tracked
+                    .iter()
+                    .filter(|(m, _)| m == &models)
+                    .map(|(_, ids)| ids[0].as_str())
+                    .collect();
                 let accept = |k: &str, n: usize| {
                     self.classes[n].trim().is_empty()
                         || k.eq_ignore_ascii_case(self.classes[n].trim())
                 };
                 for (ai, left) in l.bodies.iter().enumerate() {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err("Prüfung abgebrochen".into());
+                    }
                     let a = l.placed(left);
-                    for (bi, right) in r.bodies.iter().enumerate() {
-                        count += 1;
-                        if count > 5_000_000 {
-                            return Err("Mehr als fünf Millionen Paare. Bitte kleinere Teillieferung wählen.".into());
+                    for (bi, right) in &right_bodies {
+                        if !monitored.contains(a.id.as_str()) {
+                            if right.lo[0] >= a.hi[0] + self.rule as f64 {
+                                break;
+                            }
+                            if right.hi[0] <= a.lo[0] - self.rule as f64 {
+                                continue;
+                            }
                         }
+
                         if !(accept(&a.kind, 0) && accept(&right.kind, 1)
                             || accept(&a.kind, 1) && accept(&right.kind, 0))
                         {
                             continue;
                         }
-                        let b = r.placed(right);
+                        let b = right;
+                        if bounds(&a, b).1 >= self.rule as f64
+                            && !tracked.contains(&(models.clone(), [a.id.clone(), b.id.clone()]))
+                        {
+                            continue;
+                        }
+                        count += 1;
                         let pair = [a.id.clone(), b.id.clone()];
                         let (point, gap) = measure(&a, &b);
                         if gap >= self.rule as f64 - 1e-7 {
@@ -55,8 +81,8 @@ impl Stand {
                             }
                             continue;
                         }
-                        if hits.len() >= 2000 {
-                            return Err("Über 2.000 Treffer. Prüfsatz eingrenzen.".into());
+                        if hits.len() >= 50000 {
+                            return Err("Über 50.000 Treffer. Prüfsatz eingrenzen.".into());
                         }
                         hits.push(Hit {
                             key: uuid(&format!("{sig}:{i}:{j}:{ai}:{bi}")),
@@ -64,29 +90,46 @@ impl Stand {
                             pair,
                             point,
                             gap,
-                            shapes: [a.clone(), b],
+                            shapes: [a.clone(), b.clone()],
                         })
                     }
                 }
             }
         }
         let mut groups: Vec<Vec<Hit>> = vec![];
+        let mut buckets = std::collections::BTreeMap::<
+            ([String; 2], [String; 2]),
+            Vec<(usize, Option<usize>)>,
+        >::new();
+        let mut history =
+            std::collections::BTreeMap::<([String; 2], [String; 2]), Vec<usize>>::new();
+        for (i, q) in self.issues.iter().enumerate() {
+            let h = &q.hits[0];
+            history
+                .entry((h.models.clone(), h.pair.clone()))
+                .or_default()
+                .push(i)
+        }
+
         for h in hits {
             // Eine manuelle Trennung bleibt bei identischem Beleg erhalten.
-            let previous = |h: &Hit| {
-                self.issues.iter().position(|q| {
-                    q.hits
+            let key = (h.models.clone(), h.pair.clone());
+            let prev = history.get(&key).and_then(|list| {
+                list.iter().copied().find(|&i| {
+                    self.issues[i]
+                        .hits
                         .iter()
-                        .any(|old| same(h, old) && dist(h.point, old.point) < 1.)
+                        .any(|old| dist(h.point, old.point) < 1.)
                 })
-            };
-            let prev = previous(&h);
-            if let Some(g) = groups
-                .iter_mut()
-                .find(|g| near(&g[0], &h) && previous(&g[0]) == prev)
+            });
+            let bucket = buckets.entry(key).or_default();
+            if let Some((index, _)) = bucket
+                .iter()
+                .find(|(k, old)| *old == prev && near(&groups[*k][0], &h))
             {
-                g.push(h)
+                groups[*index].push(h)
             } else {
+                bucket.push((groups.len(), prev));
                 groups.push(vec![h])
             }
         }
@@ -94,27 +137,31 @@ impl Stand {
 
         for g in groups {
             let h = &g[0];
-            let index = self
-                .issues
-                .iter()
-                .enumerate()
-                .filter(|(k, q)| !used.contains(k) && q.hits.iter().any(|x| near(x, h)))
-                .min_by(|(_, a), (_, b)| {
-                    let d = |q: &Issue| {
-                        q.hits
+            let index = history
+                .get(&(h.models.clone(), h.pair.clone()))
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|k| !used.contains(k) && self.issues[*k].hits.iter().any(|x| near(x, h)))
+                .min_by(|a, b| {
+                    let d = |k: usize| {
+                        self.issues[k]
+                            .hits
                             .iter()
                             .map(|x| dist(x.point, h.point))
                             .fold(f64::INFINITY, f64::min)
                     };
-                    d(a).total_cmp(&d(b))
+                    d(*a).total_cmp(&d(*b))
                 })
-                .map(|(k, _)| k)
                 .unwrap_or_else(|| {
                     let k = self.issues.len();
-                    let guid = uuid(&format!(
+                    let mut guid = uuid(&format!(
                         "{:?}",
                         (&p.bezug.projekt_id, &h.models, &h.pair, h.point)
                     ));
+                    if self.issues.iter().any(|q| q.guid == guid) {
+                        guid = uuid(&format!("{guid}:{}", h.key))
+                    }
                     let title = if p.bezug.beispiel && h.pair[0] == "UZ-04" && k == 0 {
                         "K-017 · LK-12 × UZ-04".into()
                     } else {
@@ -122,6 +169,7 @@ impl Stand {
                     };
                     self.issues.push(Issue {
                         guid,
+                        zoom: 1.,
                         title,
                         ..Default::default()
                     });
@@ -143,7 +191,9 @@ impl Stand {
         for (k, q) in self.issues.iter_mut().enumerate() {
             let h = &q.hits[0];
             if !used.contains(&k) {
-                q.closed = false;
+                if self.run.as_ref() != Some(&sig) {
+                    q.closed = false
+                }
                 q.status = if q.rule != Some((self.rule, self.classes.clone())) {
                     "Regel geändert · nicht vergleichbar".into()
                 } else if let Some(gap) = measured.get(&(h.models.clone(), h.pair.clone())) {
@@ -162,7 +212,7 @@ impl Stand {
                 q.status = "Ort erneut zuordnen".into()
             }
             let line = format!(
-                "{revisions} · {:?} · Soll {} mm · {} · {sig}",
+                "{revisions} · {count} Detailprüfungen · {:?} · Soll {} mm · {} · {sig}",
                 self.classes, self.rule, q.status
             );
             if q.log.last() != Some(&line) {
@@ -189,8 +239,26 @@ impl Stand {
         self.issues.push(n)
     }
     pub(super) fn exchange(&self, p: &Plan) -> R<Value> {
-        let r = self.request.as_ref().ok_or("PLAN-Auftrag fehlt")?;
-        check_request(p, r)?;
+        let r = if p.bezug.beispiel {
+            let r = self.request.as_ref().ok_or("PLAN-Auftrag fehlt")?;
+            check_request(p, r)?;
+            r
+        } else {
+            let r = self
+                .bound
+                .as_ref()
+                .ok_or("PLAN-Auftrag zuerst verknüpfen")?;
+            let b = &p.bezug;
+            if r != &crate::planauftrag::auftrag(
+                "coordinate",
+                &b.projekt_id,
+                &b.revision,
+                &b.digest,
+            )? {
+                return Err("PLAN-Auftrag veraltet".into());
+            }
+            r
+        };
         if !self.ready() || self.run.as_ref() != Some(&self.signature()) {
             return Err("Prüfstand veraltet".into());
         }
@@ -212,7 +280,18 @@ impl Stand {
                 return Err("Fokus fehlt oder ist mehrdeutig".into());
             }
         }
-        let v = json!({"request":r,"result":{"type":"coordination.topicDraft","baseRevision":r["revisionId"],"undoRef":r["operationId"],"automaticApproval":false,"automaticPublication":false,"payload":{"fixtureOnly":p.bezug.beispiel,"issue":q,"unit":"mm","viewpointM":h.point.map(|v|v/1000.),"run":self.run,"minimumMm":self.rule,"classes":self.classes,"sources":self.models.iter().map(|m|json!({"model":m.name,"ifcProject":m.source,"originM":m.origin,"mmPerUnit":m.factor,"controlPointsMm":m.refs,"revision":m.revision,"hash":m.hash,"shiftMm":m.shift,"quarterTurns":m.turn})).collect::<Vec<_>>()}}});
+        let sources=self.models.iter().map(|m|json!({
+ "model":m.name,"ifcProject":m.source,"originM":m.origin,"mmPerUnit":m.factor,"controlPointsMm":m.refs,
+ "revision":m.revision,"hash":m.hash,"shiftMm":m.shift,"rotationDeg":m.turn as f64*90.+m.angle
+ })).collect::<Vec<_>>();
+        let hits=q.hits.iter().map(|t|json!({"hitId":t.key,"models":t.models,"objects":t.pair,"pointM":t.point.map(|v|v/1000.),"measurement":t.measurement()})).collect::<Vec<_>>();
+        let payload = json!({"fixtureOnly":p.bezug.beispiel,"guid":q.guid,"subject":q.title,"question":q.note,"assignee":q.owner,"comments":q.comments,"hits":hits,"viewpointM":h.point.map(|v|v/1000.),"zoom":q.zoom,"elevation":q.elevation,"run":self.run,"minimumMm":self.rule,"classes":self.classes,"sources":sources});
+        let v = json!({"request":r,"result":{"type":"coordination.topicDraft","baseRevision":r["revisionId"],"undoRef":r["operationId"],"automaticApproval":false,"automaticPublication":false,"payload":payload}});
+        let v = if p.bezug.beispiel {
+            v
+        } else {
+            crate::planauftrag::rueckgabe(r, &p.bezug.digest, v["result"]["payload"].clone())?
+        };
         if self
             .returns
             .get(r["operationId"].as_str().unwrap())
@@ -226,5 +305,13 @@ impl Stand {
 impl Issue {
     pub fn active(&self) -> bool {
         matches!(self.status.as_str(), "Offen" | "Wieder offen")
+    }
+}
+
+impl Stand {
+    pub(super) fn report(&self, p: &Plan) -> Value {
+        let models=self.models.iter().map(|m|json!({"model":m.name,"sourceProject":m.source,"revision":m.revision,"hash":m.hash,"originM":m.origin,"mmPerUnit":m.factor,"pointsMm":m.refs,"shiftMm":m.shift,"turnDeg":m.turn as f64*90.+m.angle,"confirmed":m.confirmed,"bodies":m.bodies.len(),"skipped":m.skipped})).collect::<Vec<_>>();
+        let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        json!({"format":"coordinate.report/1","fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
     }
 }

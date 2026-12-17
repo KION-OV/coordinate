@@ -10,6 +10,9 @@ use std::{
     io::Write,
     path::Path,
 };
+fn empty_mesh(m: &Vec<crate::geometrie::Face>) -> bool {
+    m.is_empty()
+}
 pub type V = [f64; 3];
 type R<T> = Result<T, String>;
 pub fn hash(data: &[u8]) -> String {
@@ -29,6 +32,8 @@ pub fn uuid(s: &str) -> String {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Body {
+    #[serde(default, skip_serializing_if = "empty_mesh")]
+    pub mesh: std::sync::Arc<Vec<crate::geometrie::Face>>,
     pub id: String,
     pub kind: String,
     pub lo: V,
@@ -47,7 +52,12 @@ struct Model {
     skipped: Vec<String>,
     shift: V,
     turn: i32,
+    #[serde(default, skip_serializing_if = "zero_angle")]
+    angle: f64,
     confirmed: bool,
+}
+fn zero_angle(value: &f64) -> bool {
+    *value == 0.
 }
 fn rot([x, y, z]: V, n: i32) -> V {
     match n.rem_euclid(4) {
@@ -65,7 +75,9 @@ fn dist(a: V, b: V) -> f64 {
 }
 impl Model {
     fn at(&self, p: V) -> V {
-        let q = rot(p, self.turn);
+        let [x, y, z] = rot(p, self.turn);
+        let (s, c) = self.angle.to_radians().sin_cos();
+        let q = [x * c - y * s, x * s + y * c, z];
         std::array::from_fn(|i| q[i] + self.shift[i])
     }
     fn residual(&self, target: [V; 2]) -> f64 {
@@ -76,13 +88,27 @@ impl Model {
     fn suggest(&mut self, t: [V; 2]) {
         let a = sub(self.refs[1], self.refs[0]);
         let b = sub(t[1], t[0]);
-        self.turn = (0..4)
-            .min_by(|x, y| dist(rot(a, *x), b).total_cmp(&dist(rot(a, *y), b)))
-            .unwrap();
-        self.shift = sub(t[0], rot(self.refs[0], self.turn));
+        let degrees = (b[1].atan2(b[0]) - a[1].atan2(a[0])).to_degrees();
+        self.turn = ((degrees / 90.).round() as i32).rem_euclid(4);
+        self.angle = degrees - (degrees / 90.).round() * 90.;
+        if self.angle.abs() < 1e-10 {
+            self.angle = 0.
+        }
+        self.shift = [0.; 3];
+        self.shift = sub(t[0], self.at(self.refs[0]));
         self.confirmed = false
     }
     fn placed(&self, b: &Body) -> Body {
+        if self.angle != 0. || !b.mesh.is_empty() {
+            return crate::geometrie::body(
+                b.id.clone(),
+                b.kind.clone(),
+                crate::geometrie::faces(b)
+                    .into_iter()
+                    .map(|t| t.map(|p| self.at(p)))
+                    .collect(),
+            );
+        }
         let (a, c) = (self.at(b.lo), self.at(b.hi));
         Body {
             lo: std::array::from_fn(|i| a[i].min(c[i])),
@@ -119,6 +145,10 @@ pub struct Hit {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Issue {
+    #[serde(default)]
+    pub zoom: f64,
+    #[serde(default)]
+    pub elevation: bool,
     rule: Option<(u32, [String; 2])>,
     pub guid: String,
     pub title: String,
@@ -134,6 +164,16 @@ pub struct Issue {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Stand {
+    #[serde(default)]
+    pub rules: BTreeMap<String, (u32, [String; 2])>,
+    #[serde(default)]
+    form: lieferung::Form,
+    #[serde(default)]
+    bound: Option<Value>,
+    #[serde(default)]
+    direct: bool,
+    #[serde(default)]
+    pending: bool,
     models: Vec<Model>,
     target: [V; 2],
     request: Option<Value>,
@@ -146,6 +186,12 @@ pub struct Stand {
 }
 #[derive(Default)]
 pub struct View {
+    job: Option<lauf::Job>,
+    ai: astra::Client,
+    preview: Option<(String, TextureHandle)>,
+    paths: [String; 2],
+    object: String,
+    rule_name: String,
     delivery: Option<std::path::PathBuf>,
     path: String,
     pub msg: String,
@@ -205,6 +251,12 @@ fn check_request(p: &Plan, r: &Value) -> R<()> {
     Ok(())
 }
 fn measure(a: &Body, b: &Body) -> (V, f64) {
+    if !a.mesh.is_empty() || !b.mesh.is_empty() {
+        return crate::geometrie::measure(a, b);
+    }
+    bounds(a, b)
+}
+fn bounds(a: &Body, b: &Body) -> (V, f64) {
     let lo: V = std::array::from_fn(|i| a.lo[i].max(b.lo[i]));
     let hi: V = std::array::from_fn(|i| a.hi[i].min(b.hi[i]));
     let d = sub(lo, hi);
@@ -220,6 +272,10 @@ fn measure(a: &Body, b: &Body) -> (V, f64) {
 }
 fn valid(b: &Body) -> bool {
     !b.id.is_empty()
+        && b.mesh
+            .iter()
+            .flatten()
+            .all(|v| (0..3).all(|i| v[i] >= b.lo[i] && v[i] <= b.hi[i]))
         && (0..3).all(|i| b.lo[i].abs() < 1e12 && b.hi[i].abs() < 1e12 && b.lo[i] < b.hi[i])
 }
 fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model> {
@@ -240,6 +296,7 @@ fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model
         let x = if w.a.x == w.b.x { w.dicke / 2. } else { 0. };
         let y = if w.a.y == w.b.y { w.dicke / 2. } else { 0. };
         bodies.push(Body {
+            mesh: Default::default(),
             id: token,
             kind: "WAND".into(),
             lo: [w.a.x.min(w.b.x) - x, w.a.y.min(w.b.y) - y, z].map(|v| v * 1000.),
@@ -258,6 +315,7 @@ fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model
         skipped,
         shift: [0.; 3],
         turn: 0,
+        angle: 0.,
         confirmed: true,
     })
 }
@@ -295,13 +353,14 @@ impl Stand {
         Ok(())
     }
     fn ready(&self) -> bool {
-        self.models.len() == 3
+        !self.pending
+            && self.models.len() == 3
             && self
                 .models
                 .iter()
                 .all(|m| m.confirmed && m.residual(self.target) <= 1.)
     }
-    fn current(&self, p: &Plan, v: &View) -> R<()> {
+    fn live_plan(&self, p: &Plan) -> R<()> {
         if p.bezug.beispiel {
             return Ok(());
         }
@@ -309,6 +368,16 @@ impl Stand {
         let latest = Plan::oeffnen(file, &std::sync::atomic::AtomicBool::new(false))?;
         if latest.bezug != p.bezug || latest.snapshot != p.snapshot {
             return Err("PLAN geändert. Projekt erneut öffnen.".into());
+        }
+        Ok(())
+    }
+    fn current(&self, p: &Plan, v: &View) -> R<()> {
+        if p.bezug.beispiel {
+            return Ok(());
+        }
+        self.live_plan(p)?;
+        if self.direct {
+            return self.check_direct(p, v);
         }
         let path = v.delivery.as_ref().ok_or(
             "Bitte die Lieferung erneut laden, damit die IFC-Prüfwerte bestätigt werden können.",
@@ -372,6 +441,7 @@ impl Stand {
                 skipped,
                 shift: [0.; 3],
                 turn: 0,
+                angle: 0.,
                 confirmed: false,
             })
         }
@@ -380,6 +450,8 @@ impl Stand {
             target,
             models,
             request: d.request,
+            direct: false,
+            pending: false,
             run: None,
             ..self.clone()
         };
@@ -434,6 +506,7 @@ impl Stand {
                         )
                     };
                     bodies.push(Body {
+                        mesh: Default::default(),
                         id,
                         kind: kind.into(),
                         lo,
@@ -463,6 +536,7 @@ impl Stand {
                 skipped: vec![],
                 shift: [0.; 3],
                 turn: 0,
+                angle: 0.,
                 confirmed: false,
             })
         }
@@ -499,6 +573,8 @@ impl Stand {
         }
         Ok(Self {
             issues: self.issues,
+            rules: self.rules,
+            form: self.form,
             returns: self.returns,
             rule: self.rule,
             classes: self.classes,
@@ -519,3 +595,44 @@ impl Stand {
 #[cfg(test)]
 #[path = "faelle.rs"]
 mod faelle;
+
+#[path = "lieferung.rs"]
+mod lieferung;
+
+#[path = "astra.rs"]
+mod astra;
+impl Hit {
+    pub fn measurement(&self) -> String {
+        if self.gap < 0. && self.shapes.iter().any(|b| !b.mesh.is_empty()) {
+            "Durchdringung · Netzprüfung".into()
+        } else if self.gap < 0. {
+            format!("Überdeckung {:.2} mm", -self.gap)
+        } else {
+            format!("Abstand {:.2} mm", self.gap)
+        }
+    }
+}
+impl Issue {
+    pub fn state(&self) -> &str {
+        if self.closed {
+            "Geschlossen"
+        } else if self.active() && !self.comments.is_empty() {
+            "Rückmeldung"
+        } else if self.active() && !self.owner.trim().is_empty() {
+            "Zugewiesen"
+        } else {
+            &self.status
+        }
+    }
+}
+impl Stand {
+    pub fn can_propose(&self) -> bool {
+        !self.pending
+            && self.loaded()
+            && (!self.ready()
+                || self.run.is_some() && self.issues.get(self.selected).is_some_and(|q| q.active()))
+    }
+}
+
+#[path = "lauf.rs"]
+mod lauf;

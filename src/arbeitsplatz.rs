@@ -28,43 +28,26 @@ fn file(ui: &mut Ui, v: &mut View) {
         ui.label(&v.msg);
     }
 }
-fn preview(ui: &mut Ui, h: &Hit) {
-    let (x, y, span) = bcf::frame(h);
-    let size = ui.available_width().min(255.);
-    let (r, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(r, 5., PAPER);
-    let map =
-        |a: V| r.center() + vec2(((a[0] - x) / span) as f32, ((y - a[1]) / span) as f32) * size;
-    let boxes = h
-        .shapes
-        .each_ref()
-        .map(|b| Rect::from_two_pos(map(b.lo), map(b.hi)));
-    for (b, c) in boxes.iter().zip([NAVY, TEAL]) {
-        p.rect_filled(*b, 1., c);
-    }
-    if boxes[0].intersects(boxes[1]) {
-        p.rect_filled(
-            boxes[0].intersect(boxes[1]),
-            0.,
-            if h.gap < 0. {
-                RED
-            } else {
-                Color32::from_rgb(213, 139, 23)
-            },
+fn preview(ui: &mut Ui, h: &Hit, v: &mut View, zoom: f64, elevation: bool) {
+    let key = format!("{}-{zoom}-{elevation}", h.key);
+    if v.preview.as_ref().is_none_or(|(k, _)| *k != key) {
+        let rgb = bcf::raster(h, zoom, elevation);
+        let tex = ui.ctx().load_texture(
+            "Kreuzung",
+            ColorImage::from_rgb([640, 640], rgb.as_raw()),
+            TextureOptions::LINEAR,
         );
+        v.preview = Some((key, tex));
     }
+    let size = ui.available_width().min(360.);
+    let tex = &v.preview.as_ref().unwrap().1;
+    ui.image((tex.id(), vec2(size, size)));
     ui.label(format!(
-        "Draufsicht · XYZ {:.3} / {:.3} / {:.3} m · {} {:.2} mm",
-        x / 1000.,
-        y / 1000.,
+        "XYZ {:.3} / {:.3} / {:.3} m · {}",
+        h.point[0] / 1000.,
+        h.point[1] / 1000.,
         h.point[2] / 1000.,
-        if h.gap < 0. {
-            "Überdeckung"
-        } else {
-            "Abstand"
-        },
-        h.gap.abs()
+        h.measurement()
     ));
 }
 impl Stand {
@@ -95,7 +78,7 @@ impl Stand {
         if !self.ready() {
             return self.models.iter().skip(1).map(|m|{
  let mut n=m.clone();n.suggest(self.target);
- format!("{} · Aus A und B ergibt sich {:?} mm und {}° um Z. Rest {:.2} mm. Bitte Lage prüfen und bestätigen.",n.name,n.shift,n.turn*90,n.residual(self.target))}).collect::<Vec<_>>().join("\n");
+ format!("{} · Aus A und B ergibt sich {:?} mm und {}° um Z. Rest {:.2} mm. Bitte Lage prüfen und bestätigen.",n.name,n.shift,n.turn as f64*90.+n.angle,n.residual(self.target))}).collect::<Vec<_>>().join("\n");
         }
         if self.run.is_none() {
             return "Bezüge passen. Prüfe die Klassen und den Mindestabstand und starte den Lauf."
@@ -128,7 +111,13 @@ impl Stand {
     }
     pub fn show(&mut self, ui: &mut Ui, p: &Plan, v: &mut View) -> R<()> {
         band(ui, "Modelllieferung und Bezug");
+        if self.progress(ui, v)? {
+            return Ok(());
+        }
         if p.bezug.beispiel {
+            if !v.msg.is_empty() {
+                ui.label(&v.msg);
+            }
             ui.label("Synthetische Lieferungen · 3,20 m Geschosshöhe");
             ui.horizontal_wrapped(|ui| -> R<()> {
                 for (mode, label) in [
@@ -153,6 +142,7 @@ impl Stand {
                 "PLAN · {} · {}",
                 p.bezug.projekt_id, p.bezug.digest
             ));
+            self.setup(ui, p, v)?;
             file(ui, v);
             if !self.loaded()
                 && self.issues.is_empty()
@@ -172,7 +162,7 @@ impl Stand {
                 v.msg = "Lieferung geladen. Lage neu bestätigen.".into()
             }
         }
-        if !self.loaded() {
+        if self.pending || !self.loaded() || v.job.is_some() {
             return Ok(());
         }
         ui.label(format!(
@@ -214,8 +204,18 @@ impl Stand {
                         invalidate = true
                     }
                 }
-                if ui.button(format!("Z {}° ↻", m.turn * 90)).clicked() {
-                    m.turn = (m.turn + 1) % 4;
+                let mut deg = m.turn as f64 * 90. + m.angle;
+                if ui
+                    .add(
+                        DragValue::new(&mut deg)
+                            .speed(0.01)
+                            .prefix("Z ")
+                            .suffix("°"),
+                    )
+                    .changed()
+                {
+                    m.turn = ((deg / 90.).round() as i32).rem_euclid(4);
+                    m.angle = deg - (deg / 90.).round() * 90.;
                     m.confirmed = false;
                     invalidate = true
                 }
@@ -259,7 +259,46 @@ impl Stand {
                     .changed()
             }
         });
-        ui.label(txt("0 mm prüft nur positive Überdeckung. Klassen z. B. IFCBEAM und IFCDUCTSEGMENT. Nur vollständige orthogonale Körper."));
+        ui.label(txt("0 mm prüft nur positive Überdeckung. Klassen z. B. IFCBEAM und IFCDUCTSEGMENT. Vollkörper und geschlossene IFC-Netze."));
+        ui.collapsing("Prüfsätze speichern und auswählen", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    TextEdit::singleline(&mut v.rule_name)
+                        .hint_text("Name")
+                        .desired_width(140.),
+                );
+                if ui
+                    .add_enabled(
+                        !v.rule_name.trim().is_empty(),
+                        Button::new("Prüfsatz sichern"),
+                    )
+                    .clicked()
+                {
+                    self.rules
+                        .insert(v.rule_name.trim().into(), (self.rule, self.classes.clone()));
+                }
+            });
+            let mut remove = None;
+            for (name, (n, k)) in &self.rules {
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .button(format!("{name} · {} × {} · {n} mm", k[0], k[1]))
+                        .clicked()
+                    {
+                        self.rule = *n;
+                        self.classes = k.clone();
+                        v.rule_name = name.clone();
+                        invalidate = true
+                    }
+                    if ui.small_button("Entfernen").clicked() {
+                        remove = Some(name.clone())
+                    }
+                });
+            }
+            if let Some(key) = remove {
+                self.rules.remove(&key);
+            }
+        });
         if invalidate {
             self.run = None;
             v.msg.clear()
@@ -269,15 +308,33 @@ impl Stand {
             return Ok(());
         }
         if primary(ui, "Prüfen und Treffer gruppieren").clicked() {
-            self.current(p, v)?;
-            self.run_checks(p)?;
-            v.hit = 0;
-            v.msg = "Prüflauf abgeschlossen.".into()
+            self.start(p, v, false)?;
+            return Ok(());
         }
         if self.run.is_none() {
             ui.label("Neue Prüfung erforderlich.");
             return Ok(());
         }
+        ui.collapsing("Prüfprotokoll für alle Vorgänge", |ui| {
+            file(ui, v);
+            ui.label("Dateiname mit .json · Prüfregeln, Quellen, Auslassungen und Belege");
+            if ui.button("Prüfprotokoll speichern").clicked() {
+                let path = Path::new(v.path.trim());
+                v.msg = if !path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("json"))
+                {
+                    "Bitte ein neues JSON-Ziel wählen.".into()
+                } else {
+                    self.current(p, v)
+                        .and_then(|_| {
+                            fresh(path, &serde_json::to_vec_pretty(&self.report(p)).unwrap())
+                        })
+                        .map(|_| "Prüfprotokoll gespeichert.".to_string())
+                        .unwrap_or_else(|e| e)
+                }
+            }
+        });
         let active: Vec<_> = self.issues.iter().filter(|q| q.active()).collect();
         band(
             ui,
@@ -325,7 +382,7 @@ impl Stand {
                     if ui
                         .selectable_label(
                             k == self.selected,
-                            format!("{} · {} · {}", q.title, q.hits.len(), q.status),
+                            format!("{} · {} · {}", q.title, q.hits.len(), q.state()),
                         )
                         .clicked()
                     {
@@ -340,11 +397,17 @@ impl Stand {
             return Ok(());
         };
         band(ui, &q.title);
-        ui.label(format!("{} · {}", q.guid, q.status));
+        ui.label(format!("{} · {}", q.guid, q.state()));
         if !q.active() {
             ui.label("Belege der letzten Konfliktlage");
             if q.status.starts_with("Abschluss prüfen") {
-                ui.checkbox(&mut q.closed, "Nachprüfung abgeschlossen");
+                if ui
+                    .checkbox(&mut q.closed, "Nachprüfung abgeschlossen")
+                    .changed()
+                {
+                    q.log
+                        .push(format!("{} · {}", chrono::Utc::now(), q.state()))
+                }
             }
         }
         v.hit = v.hit.min(q.hits.len() - 1);
@@ -360,7 +423,15 @@ impl Stand {
             h.pair.join(" × "),
             h.key
         ));
-        preview(ui, h);
+        ui.horizontal_wrapped(|ui| {
+            ui.selectable_value(&mut q.elevation, false, "Draufsicht");
+            ui.selectable_value(&mut q.elevation, true, "Ansicht XZ");
+            if q.zoom == 0. {
+                q.zoom = 1.
+            }
+            ui.add(Slider::new(&mut q.zoom, 0.5..=8.).text("Zoom"));
+        });
+        preview(ui, h, v, q.zoom, q.elevation);
         if q.active() && q.hits.len() > 1 && ui.button("Treffer abtrennen").clicked() {
             self.split(v.hit);
             v.hit = 0;
@@ -438,21 +509,31 @@ impl Stand {
             let n = bcf::feedback(&load(path, 32_000_000)?, q).map_err(|e| e.to_string())?;
             v.msg = format!("{n} neue Kommentare.");
         }
-        match self.exchange(p) {
-            Err(e) => {
-                ui.label(e);
-            }
-            Ok(data) => {
-                let id = data["request"]["operationId"].as_str().unwrap().to_string();
-                ui.label(format!("coordination.topicDraft · {id}"));
-                if ui
-                    .add_enabled(ext == "json", Button::new("PLAN-Entwurf speichern"))
-                    .clicked()
-                {
-                    self.current(p, v)?;
-                    fresh(path, &serde_json::to_vec_pretty(&data).unwrap())?;
-                    self.returns.insert(id, data);
-                    v.msg = "Entwurf gespeichert. Keine Übernahme in PLAN.".into()
+        if !p.bezug.beispiel && self.bound.is_none() {
+            ui.label("Für eine Rückgabe den PLAN-Auftrag verknüpfen.");
+            return Ok(());
+        }
+        if ui
+            .add_enabled(
+                ext == "json",
+                Button::new("PLAN-Entwurf prüfen und speichern"),
+            )
+            .clicked()
+        {
+            self.current(p, v)?;
+            match self.exchange(p) {
+                Err(e) => {
+                    v.msg = e.clone();
+                    ui.label(e);
+                }
+                Ok(data) => {
+                    let id = data["request"]["operationId"].as_str().unwrap().to_string();
+                    ui.label(format!("coordination.topicDraft · {id}"));
+                    {
+                        fresh(path, &serde_json::to_vec_pretty(&data).unwrap())?;
+                        self.returns.insert(id, data);
+                        v.msg = "Entwurf gespeichert. Keine Übernahme in PLAN.".into()
+                    }
                 }
             }
         }

@@ -17,6 +17,9 @@ Aus [KIONOV.plan, Stand bf3fb6e](https://github.com/KION-OV/plan/tree/bf3fb6e9d3
 | [app.rs](../src/app.rs) | Arbeitsbereich, Suche, Astra, Tastatur, Verlauf und Wechsel des Modells |
 | [design.rs](../src/design.rs) und [anzeige.rs](../src/anzeige.rs) | Schriften, Menü, Symbole, Farben, Kennzahlen und Zeichenflächen |
 | [profil.rs](../src/profil.rs) | Identität und Einstiegstexte von KIONOV.coordinate |
+| [lieferung.rs](../src/lieferung.rs) und [lauf.rs](../src/lauf.rs) | Direkte Dateiauswahl, lokale Maße, Öffnungen und abbrechbarer Prüflauf |
+| [geometrie.rs](../src/geometrie.rs) | Dreiecksabstand, Kanten, Innenraum und räumliche Vorauswahl |
+| [astra.rs](../src/astra.rs) und [planauftrag.rs](../src/planauftrag.rs) | Lokale KI-Werkzeuge und persönliches PLAN-Auftragsregister |
 | [koord.rs](../src/koord.rs) und [ifc.rs](../src/ifc.rs) | Lieferung, Bezüge, IFC4-Teilmenge und Transformation |
 | [pruefung.rs](../src/pruefung.rs) und [arbeitsplatz.rs](../src/arbeitsplatz.rs) | Abstand, Gruppierung, Nachprüfung und Bedienung |
 | [bcf.rs](../src/bcf.rs) und [faelle.rs](../src/faelle.rs) | BCF 3.0 und synthetische Fachfälle |
@@ -40,8 +43,15 @@ Zum Prüfen im Fenster das Menü wechseln, eine leere Suche testen, eine Kennung
 
 Die Sichtprobe in diesem Repository stammt aus der nativen Windows-Anwendung. Die Layouttests arbeiten zusätzlich mit virtuellen Eingaben. Ein Cross-Check für Linux ersetzt keinen Start auf dem Zielgerät. Eine vollständige Abnahme in Grat, auf Touchgeräten, mit Screenreader und in weiteren Sprachen steht aus.
 
+## Wiederholbare Fachproben
+
+- Der IFC-Fall verwendet einen rechteckigen und einen kreisförmigen Querschnitt mit zwei verketteten Placements. Die Unterkante muss bei 6,4 m liegen. Ein zweiter Fall prüft schräge Körper, deren Hüllboxen einander schneiden, während die Oberflächen noch 30 mm entfernt sind.
+- Der Lieferfall erzeugt zwei synthetische IFC-Dateien, speichert die Zuordnung und öffnet sie wieder. Eine veränderte Quelldatei macht den Abgleich ungültig. Der getrennte SQLite-Test prüft das schreibgeschützte Öffnen von PLAN.
+- Für einen BCF-Gegencheck die Umgebungsvariable `COORDINATE_PROBE` auf einen freien Pfad wie `test.bcf` setzen. Der Test schreibt K-017. Eine mit einem anderen Werkzeug kommentierte Kopie daneben als `test.reply.bcf` ablegen. Vor einem weiteren Durchlauf einen freien Ausgabepfad mit passendem Antwortnamen wählen. Der Test erwartet genau eine neue Antwort und beim zweiten Lesen keine weitere. Die XML-Datenmodelle aus bcf-client 0.9.0 konnten Thema, Auswahl, Kamera und Bildverweis lesen. Die darin erstellte Antwort wurde als komprimiertes BCF wieder eingelesen.
+- Der lokale KI-Test bindet kurzzeitig einen freien Loopback-Port. Eine kontrollierte Antwort ändert erst nach Übernahme die Regel von 50 auf 75 mm. Die tatsächliche Qualität ist vom gewählten Modell abhängig.
+
 ## Grenzen des aktuellen Stands
 
-Der Schnitt verwendet vereinfachte Quader. Die Fachmodelle unterstützen ein begrenztes IFC4-Profil und lokale BCF-Dateien. Allgemeine IFC-Geometrie, CDE-Übertragung und Freigabe stehen aus.
+Der Schnitt verwendet vereinfachte Quader. Die Fachmodelle unterstützen analytische Körper, geschlossene Netze aus IFC-Lite und lokale BCF-Dateien. Allgemeine IFC-Geometrie, CDE-Übertragung und Freigabe stehen aus.
 
 Das Programm verwendet keine Telemetrie und benötigt für die lokalen Beispiele keinen Netzzugriff. Aus Quellstand und Nutzertexten können vertrauliche Daten in einem selbst gespeicherten Entwurf entstehen. Nur synthetische Testfälle in dieses Repository aufnehmen. Das betrifft auch Bildschirmfotos und Ausgaben der Kommandozeile.

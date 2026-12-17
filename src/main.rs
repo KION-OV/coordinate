@@ -7,10 +7,12 @@ mod bcf;
 mod design;
 mod entwurf;
 mod fach;
+mod geometrie;
 mod ifc;
 mod koord;
 mod kplan;
 mod plan;
+mod planauftrag;
 mod profil;
 
 use eframe::egui;

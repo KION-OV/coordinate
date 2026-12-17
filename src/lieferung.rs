@@ -1,0 +1,416 @@
+use super::*;
+#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Selection {
+    name: String,
+    revision: String,
+    refs: [String; 2],
+    filename: String,
+}
+#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(super) struct Form {
+    models: [Selection; 2],
+    target: [String; 2],
+    levels: BTreeMap<usize, String>,
+    openings: BTreeMap<String, String>,
+    overrides: BTreeMap<String, String>,
+}
+fn numbers<const N: usize>(s: &str) -> R<[f64; N]> {
+    let values = s
+        .split_whitespace()
+        .map(|x| {
+            x.replace(',', ".")
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.abs() < 1e8)
+                .ok_or("Ungültiges Maß")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    values
+        .try_into()
+        .map_err(|_| format!("{N} Maße mit Leerzeichen trennen."))
+}
+
+impl Form {
+    fn plan(&self, p: &Plan, t: [V; 2]) -> R<Model> {
+        let mut model = plan_model(p, t, BTreeMap::new())?;
+        for w in &p.teile {
+            if let Some(s) = self
+                .overrides
+                .get(&w.token)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let [x, y, z, a, b, c] = numbers(s).map_err(|e| format!("{} · {e}", w.token))?;
+                let body = Body {
+                    mesh: Default::default(),
+                    id: w.token.clone(),
+                    kind: w.art.to_uppercase(),
+                    lo: [x, y, z].map(|x| x * 1000.),
+                    hi: [a, b, c].map(|x| x * 1000.),
+                };
+                if !valid(&body) {
+                    return Err(format!(
+                        "{} · Obergrenze muss größer sein als Untergrenze",
+                        w.token
+                    ));
+                }
+                model.bodies.push(body);
+                continue;
+            }
+            if w.art != "Wand" {
+                continue;
+            }
+            let Some(level) = self
+                .levels
+                .get(&w.geschoss)
+                .filter(|s| !s.trim().is_empty())
+            else {
+                model
+                    .skipped
+                    .push(format!("{} · Geschosshöhe offen", w.token));
+                continue;
+            };
+            let [z] = numbers(level)?;
+            let len = w.laenge();
+            if w.dicke <= 0. || w.hoehe <= 0. || len <= 0. {
+                model.skipped.push(format!("{} · Wandmaße offen", w.token));
+                continue;
+            }
+            let mut cuts = vec![];
+            let mut ok = true;
+            for o in p
+                .teile
+                .iter()
+                .filter(|o| o.bezug.as_ref() == Some(&w.token))
+            {
+                let Some(s) = self.openings.get(&o.token).filter(|s| !s.trim().is_empty()) else {
+                    model
+                        .skipped
+                        .push(format!("{} · Öffnung {} offen", w.token, o.token));
+                    ok = false;
+                    continue;
+                };
+                let [a, b, c, d] = numbers(s).map_err(|e| format!("{} · {e}", o.token))?;
+                if a < 0. || b > len || a >= b || c < 0. || d > w.hoehe || c >= d {
+                    return Err(format!("{} liegt außerhalb der Wand", o.token));
+                }
+                cuts.push([a, b, c, d])
+            }
+            if !ok {
+                continue;
+            }
+            let mut xs = vec![0., len];
+            for c in &cuts {
+                xs.extend([c[0], c[1]])
+            }
+            xs.sort_by(f64::total_cmp);
+            xs.dedup();
+            let (dx, dy) = ((w.b.x - w.a.x) / len, (w.b.y - w.a.y) / len);
+            for x in xs.windows(2) {
+                let mut ranges: Vec<(f64, f64)> = vec![(0., w.hoehe)];
+                for &[a, b, c, d] in &cuts {
+                    if x[0] >= b || x[1] <= a {
+                        continue;
+                    }
+                    ranges = ranges
+                        .into_iter()
+                        .flat_map(|(lo, hi)| [(lo, hi.min(c)), (lo.max(d), hi)])
+                        .filter(|(l, h)| l < h)
+                        .collect()
+                }
+                for (lo, hi) in ranges {
+                    let mut body = Body {
+                        mesh: Default::default(),
+                        id: w.token.clone(),
+                        kind: "WAND".into(),
+                        lo: [x[0], -w.dicke / 2., z + lo].map(|v| v * 1000.),
+                        hi: [x[1], w.dicke / 2., z + hi].map(|v| v * 1000.),
+                    };
+                    let at = |[a, b, h]: V| {
+                        [
+                            w.a.x * 1000. + dx * a - dy * b,
+                            w.a.y * 1000. + dy * a + dx * b,
+                            h,
+                        ]
+                    };
+                    if dx == 0. || dy == 0. {
+                        let (l, h) = (at(body.lo), at(body.hi));
+                        body.lo = std::array::from_fn(|i| l[i].min(h[i]));
+                        body.hi = std::array::from_fn(|i| l[i].max(h[i]))
+                    } else {
+                        body = crate::geometrie::body(
+                            w.token.clone(),
+                            "WAND".into(),
+                            crate::geometrie::faces(&body)
+                                .into_iter()
+                                .map(|t| t.map(at))
+                                .collect(),
+                        )
+                    }
+                    model.bodies.push(body)
+                }
+            }
+        }
+        Ok(model)
+    }
+    fn prepare(&self, p: &Plan, v: &View) -> R<([V; 2], Vec<Model>)> {
+        let target = [
+            numbers::<3>(&self.target[0])?,
+            numbers::<3>(&self.target[1])?,
+        ]
+        .map(|p| p.map(|x| x * 1000.));
+        let mut models = vec![self.plan(p, target)?];
+        for (i, s) in self.models.iter().enumerate() {
+            if s.name.trim().is_empty()
+                || s.revision.trim().is_empty()
+                || models
+                    .iter()
+                    .any(|m| m.name.eq_ignore_ascii_case(s.name.trim()))
+            {
+                return Err("Eindeutige Modellnamen und Revisionen angeben.".into());
+            }
+            let file = Path::new(v.paths[i].trim());
+            if !file
+                .extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("ifc"))
+            {
+                return Err("Zwei IFC-Dateien auswählen.".into());
+            }
+            let bytes = load(file, 256_000_000)?;
+            let digest = hash(&bytes);
+            if models.iter().any(|m| m.hash == digest) {
+                return Err("Dieselbe IFC-Datei ist zweimal ausgewählt.".into());
+            }
+            let refs = s.refs.clone().map(|x| {
+                if x.trim().starts_with('#') {
+                    x.trim().into()
+                } else {
+                    format!("m:{}", x.replace(',', "."))
+                }
+            });
+            let (factor, refs, bodies, skipped, source, origin) = ifc::read(
+                std::str::from_utf8(&bytes).map_err(|_| "IFC bitte in UTF-8 speichern")?,
+                &refs,
+            )?;
+            models.push(Model {
+                source,
+                origin,
+                name: s.name.trim().into(),
+                revision: s.revision.trim().into(),
+                hash: digest,
+                factor,
+                refs,
+                bodies,
+                skipped,
+                shift: [0.; 3],
+                turn: 0,
+                angle: 0.,
+                confirmed: false,
+            })
+        }
+        models[1..].sort_by(|a, b| a.name.cmp(&b.name));
+        Ok((target, models))
+    }
+}
+fn edit(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> bool {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(label);
+        ui.add(
+            TextEdit::singleline(value)
+                .desired_width(225.)
+                .hint_text(hint),
+        )
+        .changed()
+    })
+    .inner
+}
+impl Stand {
+    pub(super) fn setup(&mut self, ui: &mut Ui, p: &Plan, v: &mut View) -> R<()> {
+        ui.horizontal_wrapped(|ui| -> R<()> {
+            if ui.button("PLAN-Auftrag verknüpfen").clicked() {
+                let b = &p.bezug;
+                let r = crate::planauftrag::auftrag(
+                    "coordinate",
+                    &b.projekt_id,
+                    &b.revision,
+                    &b.digest,
+                )?;
+                for id in r["focus"].as_array().ok_or("Fokus fehlt")? {
+                    let id = id.as_str().ok_or("Fokus ungültig")?;
+                    if p.index(id).is_none()
+                        && !self
+                            .models
+                            .iter()
+                            .any(|m| m.bodies.iter().any(|b| b.id == id))
+                    {
+                        return Err(format!(
+                            "Fokus {id} zuerst in PLAN oder im Fachmodell auflösen."
+                        ));
+                    }
+                }
+                self.bound = Some(r);
+                v.msg = "Lokaler Entwurfsauftrag verknüpft.".into()
+            }
+            if let Some(r) = &self.bound {
+                ui.label(format!(
+                    "{} · {} · Fokus {}",
+                    r["modelId"], r["operationId"], r["focus"]
+                ));
+                if ui.button("Verknüpfung lösen").clicked() {
+                    self.bound = None;
+                    v.msg.clear()
+                }
+            }
+            Ok(())
+        })
+        .inner?;
+        let mut changed = false;
+        let mut apply = false;
+        CollapsingHeader::new("IFC-Dateien und PLAN-Geometrie").default_open(!self.loaded()).show(ui,|ui|{
+ ui.label("Kontrollpunkte A und B in lokalen Projektkoordinaten. Drei Werte in Metern, durch Leerzeichen getrennt.");
+ for i in 0..2{
+ changed|=edit(ui,["PLAN A","PLAN B"][i],&mut self.form.target[i],"X Y Z");
+ }
+ for (i,m) in self.form.models.iter_mut().enumerate(){
+ ui.push_id(i,|ui|{
+ ui.separator();
+ ui.label(format!("Fachmodell {} · {}",i+1,m.filename));
+ ui.horizontal_wrapped(|ui|{
+ changed|=ui.add(TextEdit::singleline(&mut v.paths[i]).hint_text("Pfad zur IFC-Datei").desired_width(260.)).changed();
+ #[cfg(windows)]
+ if ui.button("IFC wählen…").clicked(){if let Some(f)=rfd::FileDialog::new().add_filter("IFC",&["ifc"]).pick_file(){v.paths[i]=f.display().to_string();changed=true}}
+ });
+ changed|=edit(ui,"Modell",&mut m.name,"stabile Kennung");
+ changed|=edit(ui,"Revision",&mut m.revision,"Lieferstand");
+ changed|=edit(ui,"A",&mut m.refs[0],"#STEP-ID oder X Y Z in m");
+ changed|=edit(ui,"B",&mut m.refs[1],"#STEP-ID oder X Y Z in m");
+ });
+ }
+ ui.collapsing("Geschosse, Öffnungen und Bauteile ergänzen",|ui|{
+ ui.label("Wandunterkante je Geschoss in Metern. Leere Angaben bleiben offen.");
+ for (i,name) in p.ebenen.iter().enumerate(){let mut z=self.form.levels.get(&i).cloned().unwrap_or_default();if edit(ui,name,&mut z,"Z in m"){self.form.levels.insert(i,z);changed=true}}
+ ui.label("Öffnungen in m ab Wandanfang und Wandunterkante. Ein lokaler Vollkörper ersetzt bei Bedarf die Geometrie eines Bauteils.");
+ edit(ui,"Filter",&mut v.object,"Kennung oder Art");
+ ScrollArea::vertical().id_salt("korrekturen").max_height(240.).show(ui,|ui|{
+ for o in p.teile.iter().filter(|o|o.label().to_lowercase().contains(&v.object.to_lowercase())){
+ ui.push_id(&o.token,|ui|{
+ if let Some(host)=&o.bezug{let mut val=self.form.openings.get(&o.token).cloned().unwrap_or_default();
+ if edit(ui,&format!("{} in {host}",o.token),&mut val,"von bis unten oben"){self.form.openings.insert(o.token.clone(),val);changed=true}}
+ let mut val=self.form.overrides.get(&o.token).cloned().unwrap_or_default();
+ if edit(ui,&o.label(),&mut val,"minX Y Z maxX Y Z in m"){self.form.overrides.insert(o.token.clone(),val);changed=true}
+ });
+ }
+ });
+ });
+ apply=ui.button("Lieferung einlesen und abgleichen").clicked();
+ });
+        if changed {
+            self.pending = true;
+            self.run = None;
+            v.msg.clear()
+        }
+        if apply {
+            self.start(p, v, true)?;
+        }
+        if self.pending {
+            ui.label("Eingaben geändert. Bitte Lieferung erneut einlesen.");
+        }
+        Ok(())
+    }
+    pub(super) fn read_form(&mut self, p: &Plan, v: &View) -> R<()> {
+        let (target, models) = self.form.prepare(p, v)?;
+        let mut next = self.clone();
+        next.target = target;
+        let unchanged = self.target == target
+            && models.len() == self.models.len()
+            && models.iter().zip(&self.models).all(|(m, n)| {
+                m.name == n.name
+                    && m.revision == n.revision
+                    && m.hash == n.hash
+                    && m.refs == n.refs
+                    && m.bodies == n.bodies
+            });
+        if !unchanged {
+            next.models = models;
+            next.run = None
+        }
+        for (i, m) in next.form.models.iter_mut().enumerate() {
+            m.filename = Path::new(&v.paths[i])
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned()
+        }
+        next.pending = false;
+        next.direct = true;
+        next.request = None;
+        next.validate(p)?;
+        *self = next;
+        Ok(())
+    }
+    pub(super) fn check_direct(&self, p: &Plan, v: &View) -> R<()> {
+        let (t, m) = self.form.prepare(p, v)?;
+        if t != self.target
+            || m.len() != self.models.len()
+            || m.iter().zip(&self.models).any(|(a, b)| {
+                a.hash != b.hash
+                    || a.revision != b.revision
+                    || a.name != b.name
+                    || a.refs != b.refs
+                    || a.bodies != b.bodies
+            })
+        {
+            return Err("Geänderte Lieferung. Bitte neu einlesen.".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn eigene_lieferung_speichern() {
+    let mut p = Plan::beispiel();
+    p.bezug.beispiel = false;
+    p.snapshot = None;
+    let dir = std::env::temp_dir().join(format!("coord-fach-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut v = View::default();
+    let mut s = Stand::default();
+    s.form.target = ["1 0 3.2".into(), "2 0 6.4".into()];
+    for (i, m) in s.form.models.iter_mut().enumerate() {
+        let path = dir.join(format!("{i}.ifc"));
+        fs::write(
+            &path,
+            super::faelle::IFC.replace(
+                "1234567890123456789012",
+                &format!("123456789012345678901{i}"),
+            ),
+        )
+        .unwrap();
+        v.paths[i] = path.display().to_string();
+        m.name = format!("M{i}");
+        m.revision = "Revision 1".into();
+        m.refs = ["#9".into(), "#10".into()];
+    }
+    s.read_form(&p, &v).unwrap();
+    for m in &mut s.models {
+        m.confirmed = true
+    }
+    s.run_checks(&p).unwrap();
+    assert_eq!(s.issues.len(), 1);
+    s.issues[0].owner = "Büro".into();
+    let file = dir.join("stand.json");
+    let draft = crate::entwurf::Stand {
+        koord: s.clone(),
+        ..Default::default()
+    };
+    crate::entwurf::speichern(&file, &p, &draft).unwrap();
+    let copy = crate::entwurf::lesen(&file, &p).unwrap();
+    assert_eq!(copy.koord.issues[0].state(), "Zugewiesen");
+    fs::write(&v.paths[0], "fremde Revision").unwrap();
+    assert!(s.check_direct(&p, &v).is_err());
+    for f in &v.paths {
+        fs::remove_file(f).unwrap()
+    }
+    fs::remove_file(file).unwrap();
+    fs::remove_dir(dir).unwrap()
+}

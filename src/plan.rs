@@ -18,7 +18,7 @@ pub struct Pt {
     pub x: f64,
     pub y: f64,
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Bauteil {
     pub token: String,
     pub art: String,
@@ -37,6 +37,7 @@ impl Bauteil {
         format!("{} · {}", self.art, self.token)
     }
 }
+#[derive(Clone)]
 pub struct Plan {
     pub source_path: Option<std::path::PathBuf>,
     pub snapshot: Option<(String, String, String)>,

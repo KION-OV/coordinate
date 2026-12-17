@@ -9,12 +9,13 @@ fn esc(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
-pub fn frame(h: &Hit) -> (f64, f64, f64) {
+fn frame(h: &Hit, zoom: f64, elevation: bool) -> (f64, f64, f64) {
+    let second = if elevation { 2 } else { 1 };
     let span = h
         .shapes
         .iter()
         .flat_map(|b| {
-            [0, 1].map(|i| {
+            [0, second].map(|i| {
                 (b.lo[i] - h.point[i])
                     .abs()
                     .max((b.hi[i] - h.point[i]).abs())
@@ -22,32 +23,54 @@ pub fn frame(h: &Hit) -> (f64, f64, f64) {
         })
         .fold(100., f64::max)
         * 2.3;
-    (h.point[0], h.point[1], span)
+    (
+        h.point[0],
+        h.point[second],
+        span / if zoom > 0. { zoom } else { 1. },
+    )
 }
-pub fn pixel(h: &Hit, x: f64, y: f64) -> [u8; 3] {
-    let mut mask = 0;
-    for (i, b) in h.shapes.iter().enumerate() {
-        if x >= b.lo[0] && x <= b.hi[0] && y >= b.lo[1] && y <= b.hi[1] {
-            mask |= 1 << i
+pub fn raster(h: &Hit, zoom: f64, elevation: bool) -> image::RgbImage {
+    let (x, y, span) = frame(h, zoom, elevation);
+    let point = |p: crate::koord::V| {
+        glam::DVec2::new(
+            320. + 640. * (p[0] - x) / span,
+            320. - 640. * (p[if elevation { 2 } else { 1 }] - y) / span,
+        )
+    };
+    let mut mask = vec![0u8; 640 * 640];
+    for (index, b) in h.shapes.iter().enumerate() {
+        for t in crate::geometrie::faces(b) {
+            let [a, b, c] = t.map(point);
+            let area = (b - a).perp_dot(c - a);
+            if area.abs() < 1e-10 {
+                continue;
+            }
+            let lo = a.min(b).min(c).max(glam::DVec2::ZERO).floor();
+            let hi = a.max(b).max(c).min(glam::DVec2::splat(640.)).ceil();
+            for j in lo.y as usize..hi.y as usize {
+                for i in lo.x as usize..hi.x as usize {
+                    let q = glam::DVec2::new(i as f64 + 0.5, j as f64 + 0.5) - a;
+                    let u = q.perp_dot(c - a) / area;
+                    let v = (b - a).perp_dot(q) / area;
+                    if u >= 0. && v >= 0. && u + v <= 1. {
+                        mask[j * 640 + i] |= 1 << index
+                    }
+                }
+            }
         }
     }
-    match mask {
-        1 => [34, 56, 80],
-        2 => [0, 167, 182],
-        3 if h.gap < 0. => [198, 47, 38],
-        3 => [213, 139, 23],
-        _ => [244, 247, 250],
-    }
+    image::RgbImage::from_fn(640, 640, |i, j| {
+        image::Rgb(match mask[(j * 640 + i) as usize] {
+            1 => [34, 56, 80],
+            2 => [0, 167, 182],
+            3 if h.gap < 0. => [198, 47, 38],
+            3 => [213, 139, 23],
+            _ => [244, 247, 250],
+        })
+    })
 }
-fn snapshot(h: &Hit) -> Resultat<Vec<u8>> {
-    let (x, y, span) = frame(h);
-    let img = image::RgbImage::from_fn(640, 640, |i, j| {
-        image::Rgb(pixel(
-            h,
-            x + (i as f64 / 640. - 0.5) * span,
-            y + (0.5 - j as f64 / 640.) * span,
-        ))
-    });
+fn snapshot(q: &Issue, h: &Hit) -> Resultat<Vec<u8>> {
+    let img = raster(h, q.zoom, q.elevation);
     let mut data = Cursor::new(vec![]);
     img.write_to(&mut data, image::ImageFormat::Png)?;
     Ok(data.into_inner())
@@ -70,24 +93,51 @@ pub fn export(q: &Issue, h: &Hit, source: &str) -> Resultat<Vec<u8>> {
         .iter()
         .map(|m| format!("<File><Filename>{}</Filename></File>", esc(m)))
         .collect::<String>();
+    let mut history = String::new();
+    for (id, line) in &q.comments {
+        let mut parts = line.splitn(3, " · ");
+        if let (Some(author), Some(stamp), Some(msg)) = (parts.next(), parts.next(), parts.next()) {
+            if id != &cid {
+                history.push_str(&format!(r#"<Comment Guid="{}"><Date>{}</Date><Author>{}</Author><Comment>{}</Comment></Comment>"#,esc(id),esc(stamp),esc(author),esc(msg)))
+            }
+        }
+    }
     let xml = format!(
-        r#"<Markup><Header><Files>{files}</Files></Header><Topic Guid="{g}" TopicType="Issue" TopicStatus="Open"><Title>{}</Title><CreationDate>{date}</CreationDate><CreationAuthor>KIONOV.coordinate</CreationAuthor>{owner}<Description>{}</Description><Comments><Comment Guid="{cid}"><Date>{date}</Date><Author>KIONOV.coordinate</Author><Comment>{}</Comment><Viewpoint Guid="{vid}"/></Comment></Comments><Viewpoints><ViewPoint Guid="{vid}"><Viewpoint>viewpoint.bcfv</Viewpoint><Snapshot>snapshot.png</Snapshot></ViewPoint></Viewpoints></Topic></Markup>"#,
+        r#"<Markup><Header><Files>{files}</Files></Header><Topic Guid="{g}" TopicType="Issue" TopicStatus="Open"><Title>{}</Title><CreationDate>{date}</CreationDate><CreationAuthor>KIONOV.coordinate</CreationAuthor>{owner}<Description>{}</Description><Comments><Comment Guid="{cid}"><Date>{date}</Date><Author>KIONOV.coordinate</Author><Comment>{}</Comment><Viewpoint Guid="{vid}"/></Comment>{history}</Comments><Viewpoints><ViewPoint Guid="{vid}"><Viewpoint>viewpoint.bcfv</Viewpoint><Snapshot>snapshot.png</Snapshot></ViewPoint></Viewpoints></Topic></Markup>"#,
         esc(&q.title),
         esc(source),
         esc(&q.note)
     );
     let components=h.pair.iter().zip(&h.models).map(|(id,m)|if m!="PLAN"&&id.len()==22{format!(r#"<Component IfcGuid="{}"/>"#,esc(id))}else{format!("<Component><OriginatingSystem>{}</OriginatingSystem><AuthoringToolId>{}</AuthoringToolId></Component>",esc(m),esc(id))}).collect::<String>();
-    let (x, y, span) = frame(h);
-    let z = h.shapes[0].hi[2].max(h.shapes[1].hi[2]) + span;
+    let (x, second, span) = frame(h, q.zoom, q.elevation);
+    let (y, z, dy, dz, uy, uz) = if q.elevation {
+        (
+            h.shapes[0].lo[1].min(h.shapes[1].lo[1]) - span,
+            second,
+            1,
+            0,
+            0,
+            1,
+        )
+    } else {
+        (
+            second,
+            h.shapes[0].hi[2].max(h.shapes[1].hi[2]) + span,
+            0,
+            -1,
+            1,
+            0,
+        )
+    };
     let view = format!(
-        r#"<VisualizationInfo Guid="{vid}"><Components><Selection>{components}</Selection><Visibility DefaultVisibility="true"/></Components><OrthogonalCamera><CameraViewPoint><X>{}</X><Y>{}</Y><Z>{}</Z></CameraViewPoint><CameraDirection><X>0</X><Y>0</Y><Z>-1</Z></CameraDirection><CameraUpVector><X>0</X><Y>1</Y><Z>0</Z></CameraUpVector><ViewToWorldScale>{}</ViewToWorldScale><AspectRatio>1</AspectRatio></OrthogonalCamera></VisualizationInfo>"#,
+        r#"<VisualizationInfo Guid="{vid}"><Components><Selection>{components}</Selection><Visibility DefaultVisibility="true"/></Components><OrthogonalCamera><CameraViewPoint><X>{}</X><Y>{}</Y><Z>{}</Z></CameraViewPoint><CameraDirection><X>0</X><Y>{dy}</Y><Z>{dz}</Z></CameraDirection><CameraUpVector><X>0</X><Y>{uy}</Y><Z>{uz}</Z></CameraUpVector><ViewToWorldScale>{}</ViewToWorldScale><AspectRatio>1</AspectRatio></OrthogonalCamera></VisualizationInfo>"#,
         x / 1000.,
         y / 1000.,
         z / 1000.,
         span / 1000.
     );
     let mut zip = ZipWriter::new(Cursor::new(vec![]));
-    for (name,data) in [("bcf.version".into(),br#"<Version VersionId="3.0"/>"#.as_slice()),("extensions.xml".into(),b"<Extensions><TopicTypes><TopicType>Issue</TopicType></TopicTypes><TopicStatuses><TopicStatus>Open</TopicStatus></TopicStatuses></Extensions>"),(format!("{g}/markup.bcf"),xml.as_bytes()),(format!("{g}/viewpoint.bcfv"),view.as_bytes()),(format!("{g}/snapshot.png"),snapshot(h)?.as_slice())]{
+    for (name,data) in [("bcf.version".into(),br#"<Version VersionId="3.0"/>"#.as_slice()),("extensions.xml".into(),b"<Extensions><TopicTypes><TopicType>Issue</TopicType></TopicTypes><TopicStatuses><TopicStatus>Open</TopicStatus></TopicStatuses></Extensions>"),(format!("{g}/markup.bcf"),xml.as_bytes()),(format!("{g}/viewpoint.bcfv"),view.as_bytes()),(format!("{g}/snapshot.png"),snapshot(q,h)?.as_slice())]{
  zip.start_file(name,SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored))?;zip.write_all(data)?
  }
     Ok(zip.finish()?.into_inner())

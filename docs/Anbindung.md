@@ -11,7 +11,7 @@ Je Ebene zeigt die Fachansicht „Objekte für die Koordination“. Grundlage si
 
 Der Arbeitsentwurf im Format `kionov.fach/1` enthält Modul, Projekt, Revision, Prüfwert und Bearbeitungszustand. Ein anderer Quellstand wird beim Laden abgewiesen. Speichern verwendet einen neuen Namen und prüft das Ergebnis durch Wiederlesen. Die Quelle bleibt unverändert. Zwischenstände sind lokal. Eine Serververbindung ist nicht erforderlich.
 
-## Vorgeschlagene Übergabe
+## Beispiele und gemeinsame Übergabe
 
 Die beiden eingecheckten JSON-Dateien enthalten ein synthetisches Modell und die erwartete Übergabe für dieses Modul. Sie sind Entwicklungsbeispiele und keine direkt in PLAN zu öffnenden Projektdateien.
 
@@ -44,4 +44,4 @@ BCF-Thema, Kamerablick und Vorschlag zur Konfliktbearbeitung am Bauteil.
 4. Betroffene Objekte markieren, die vorgeschlagene Änderung erklären und Korrekturen zulassen. Übernehmen und Rücknahme protokollieren.
 5. Nur eine berechtigte Person entscheidet über die Weitergabe. Das Ergebnis muss erneut gegen den Ausgangsstand geprüft werden. Einen identischen Auftrag höchstens einmal anwenden.
 
-Der aktuelle Astra-Bereich verwendet lokale Regeln aus [fach.rs](../src/fach.rs). Modellzugriff, KI-Dienst, Werkzeugberechtigungen und sicherer Rückkanal sind getrennte Entwicklungsaufgaben.
+Der Übungsschnitt verwendet lokale Regeln aus [fach.rs](../src/fach.rs). Für die Fachmodelle gibt es den [lokalen KI-Client](../src/astra.rs) sowie den [PLAN-Registeradapter](../src/planauftrag.rs). Einrichtung, Rechte und Rückgabe sind im [Arbeitsablauf](Fachmodelle.md) beschrieben.

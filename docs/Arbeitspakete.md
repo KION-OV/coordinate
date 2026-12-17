@@ -1,6 +1,6 @@
 # Arbeitspakete für KIONOV.coordinate
 
-**Aktueller Umsetzungsstand** · [Lokaler Ablauf für COORDINATE-01 bis 05, Testfälle und Grenzen](Fachmodelle.md). Die Abnahme mit echten Lieferungen und einer zweiten BIM-Anwendung steht aus.
+**Aktueller Umsetzungsstand** · [Lokaler Ablauf für COORDINATE-01 bis 05, Testfälle und Grenzen](Fachmodelle.md). Der BCF-Dateiaustausch wurde mit dem unabhängigen Datenmodell von bcf-client geprüft. Die Abnahme mit realen Lieferungen und die Sichtkontrolle in einer zweiten BIM-Anwendung stehen aus.
 
 
 Die folgenden Pakete beschreiben den geplanten Ausbau. Ein Paket bleibt offen, bis sein Abnahmekriterium an der integrierten Anwendung geprüft wurde.

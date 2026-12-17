@@ -1,4 +1,4 @@
-//! Bewusst enger STEP-Leser für orthogonale Vollkörper, ohne Hüllbox-Ersatz.
+//! Analytische Quader und IFC-Lite-Netze im selben Projektbezug.
 use crate::koord::{Body, V};
 use std::collections::{HashMap, HashSet};
 
@@ -77,20 +77,15 @@ impl Frame {
                 return Some(default);
             }
             let d = point(db, id, "IFCDIRECTION")?;
-            if d.iter().filter(|x| x.abs() > 1e-10).count() != 1 {
-                return None;
-            }
-            Some(d.map(|x| if x.abs() < 1e-10 { 0. } else { x.signum() }))
+            glam::DVec3::from_array(d)
+                .try_normalize()
+                .map(|v| v.to_array())
         };
-        let x = unit(xi, ZERO.axes[0])?;
-        let z = unit(zi, ZERO.axes[2])?;
-        let y: V = std::array::from_fn(|i| {
-            let (j, k) = ((i + 1) % 3, (i + 2) % 3);
-            z[j] * x[k] - z[k] * x[j]
-        });
-        if y == [0.; 3] {
-            return None;
-        }
+        let z = glam::DVec3::from_array(unit(zi, ZERO.axes[2])?);
+        let y = z
+            .cross(glam::DVec3::from_array(unit(xi, ZERO.axes[0])?))
+            .try_normalize()?;
+        let (x, y, z) = (y.cross(z).to_array(), y.to_array(), z.to_array());
         Some(Self {
             p: self.at(point(db, a.first()?, "IFCCARTESIANPOINT")?),
             axes: [self.dir(x), self.dir(y), self.dir(z)],
@@ -133,6 +128,13 @@ fn solid(db: &Db, id: &str, f: Frame) -> Option<(V, V)> {
         }
         _ => return None,
     };
+    if frame
+        .axes
+        .iter()
+        .any(|a| a.iter().filter(|x| x.abs() > 1e-12).count() != 1)
+    {
+        return None;
+    }
     if size.iter().any(|x| *x <= 0.) {
         return None;
     }
@@ -155,6 +157,7 @@ fn bodies(db: &Db, a: &[String], factor: f64, kind: &str) -> Option<Vec<Body>> {
         for item in list(shape.get(3)?)? {
             let (lo, hi) = solid(db, &item, f)?;
             out.push(Body {
+                mesh: Default::default(),
                 id: a.first()?.trim_matches('\'').into(),
                 kind: kind.into(),
                 lo: lo.map(|x| x * factor),
@@ -168,11 +171,30 @@ pub fn read(
     s: &str,
     refs: &[String; 2],
 ) -> Result<(f64, [V; 2], Vec<Body>, Vec<String>, String, V), String> {
-    if !s.contains("ISO-10303-21") || !s.contains("IFC4") {
-        return Err("IFC4 STEP erwartet".into());
+    if !s.contains("ISO-10303-21") || !(s.contains("IFC4") || s.contains("IFC2X3")) {
+        return Err("IFC4 oder IFC2X3 STEP erwartet".into());
     }
     let mut db = Db::new();
-    for row in fields(s, ';') {
+    let mut clean = String::with_capacity(s.len());
+    let mut quoted = false;
+    let mut iter = s.chars().peekable();
+    while let Some(c) = iter.next() {
+        if c == '\'' {
+            quoted = !quoted
+        }
+        if !quoted && c == '/' && iter.peek() == Some(&'*') {
+            iter.next();
+            while let Some(x) = iter.next() {
+                if x == '*' && iter.peek() == Some(&'/') {
+                    iter.next();
+                    break;
+                }
+            }
+            continue;
+        }
+        clean.push(c)
+    }
+    for row in fields(&clean, ';') {
         if !row.starts_with('#') {
             continue;
         }
@@ -213,11 +235,20 @@ pub fn read(
         _ => return Err("Einheit nicht unterstützt".into()),
     };
     let control = |id: &str| {
+        if let Some(coords) = id.strip_prefix("m:") {
+            let v: V = coords
+                .split_whitespace()
+                .map(|x| num(x).ok_or("Ungültige Koordinate"))
+                .collect::<Result<Vec<_>, _>>()?
+                .try_into()
+                .map_err(|_| "Drei Koordinaten in Metern angeben")?;
+            return Ok(v.map(|x| x * 1000.));
+        }
         placement(&db, id, 0)
             .map(|f| f.p)
             .or_else(|| point(&db, id, "IFCCARTESIANPOINT"))
             .map(|v| v.map(|x| x * factor))
-            .ok_or_else(|| format!("Bezug {id} fehlt oder ist nicht orthogonal"))
+            .ok_or_else(|| format!("Bezug {id} fehlt oder ist ungültig"))
     };
     let points = [control(&refs[0])?, control(&refs[1])?];
     let voids: HashSet<_> = db
@@ -244,6 +275,58 @@ pub fn read(
             }
         }
         skipped.push(format!("{kind} {id}"));
+    }
+    if !skipped.is_empty() {
+        use ifc_lite_processing::{process, ProcessingRequest};
+        let model = std::panic::catch_unwind(|| {
+            process(s.as_bytes(), &ProcessingRequest::full_pass(), &mut ())
+        })
+        .map_err(|_| "Fehler beim Auflösen der IFC-Geometrie")?;
+        let world = model.frame.world_mapper();
+        let mut meshes = std::collections::BTreeMap::<String, Vec<crate::geometrie::Face>>::new();
+        let resolved: HashSet<_> = boxes.iter().map(|b| b.id.clone()).collect();
+        for m in model.meshes {
+            let Some((_, fields)) = db.get(&format!("#{}", m.express_id)) else {
+                continue;
+            };
+            let Some(raw) = fields.first() else { continue };
+            let id = raw.trim_matches('\'').to_string();
+            if m.global_id.as_ref().is_some_and(|resolved| resolved != &id) {
+                return Err("Die GlobalId des Netzes weicht von der STEP-Quelle ab.".into());
+            }
+            if !seen.contains(id.as_str())
+                || resolved.contains(&id)
+                || m.ifc_type.eq_ignore_ascii_case("IfcOpeningElement")
+            {
+                continue;
+            }
+            let v = |index: u32| {
+                world(std::array::from_fn(|i| {
+                    m.origin[i] + f64::from(m.positions[index as usize * 3 + i])
+                }))
+                .map(|p| p * 1000.)
+            };
+            let set = meshes.entry(id).or_default();
+            for t in m.indices.chunks_exact(3) {
+                if t.iter().any(|&i| i as usize >= m.positions.len() / 3) {
+                    return Err("Ungültige IFC-Netzindizes".into());
+                }
+                set.push([v(t[0]), v(t[1]), v(t[2])])
+            }
+        }
+        skipped.retain(|label| {
+            let Some((kind, id)) = label.split_once(' ') else {
+                return true;
+            };
+            let Some(f) = meshes.remove(id) else {
+                return true;
+            };
+            if !crate::geometrie::closed(&f) {
+                return true;
+            }
+            boxes.push(crate::geometrie::body(id.into(), kind.into(), f));
+            false
+        });
     }
     skipped.sort();
     boxes.sort_by(|a, b| a.id.cmp(&b.id).then(a.lo.partial_cmp(&b.lo).unwrap()));

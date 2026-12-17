@@ -61,7 +61,14 @@ fn bcf_antwort() {
     let q = &mut s.issues[0];
     let b = bcf::export(q, &q.hits[0], "A & B").unwrap();
     if let Some(path) = std::env::var_os("COORDINATE_PROBE") {
-        fresh(Path::new(&path), &b).unwrap()
+        fresh(Path::new(&path), &b).unwrap();
+        let reply = Path::new(&path).with_extension("reply.bcf");
+        if reply.is_file() {
+            let bytes = fs::read(reply).unwrap();
+            let mut external = q.clone();
+            assert_eq!(bcf::feedback(&bytes, &mut external).unwrap(), 1);
+            assert_eq!(bcf::feedback(&bytes, &mut external).unwrap(), 0);
+        }
     }
     assert_eq!(bcf::feedback(&b, q).unwrap(), 0);
     let mut answer = q.clone();
@@ -72,7 +79,24 @@ fn bcf_antwort() {
 }
 #[test]
 fn ifc_platzierung() {
-    let s="ISO-10303-21;HEADER;FILE_SCHEMA(('IFC4'));ENDSEC;DATA;
+    let s = IFC;
+    let (_, refs, b, ..) = ifc::read(s, &["#9".into(), "#10".into()]).unwrap();
+    assert_eq!(refs[1], [2000., 0., 6400.]);
+    assert_eq!(b[0].lo, [1900., -250., 6400.]);
+    let mut c = b[0].clone();
+    c.lo[2] = b[0].hi[2];
+    c.hi[2] += 100.;
+    assert_eq!(measure(&c, &b[0]).1, 0.);
+    let round = IFC.replace(
+        "IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.2,0.5)",
+        "IFCCIRCLEPROFILEDEF(.AREA.,$,$,0.1)",
+    );
+    let (_, _, curved, missing, ..) = ifc::read(&round, &["#9".into(), "#10".into()]).unwrap();
+    assert_eq!(curved.len(), 1, "{missing:?}");
+    assert!(curved[0].mesh.len() > 12);
+    assert!((curved[0].lo[2] - 6400.).abs() < 0.1);
+}
+pub(super) const IFC:&str="ISO-10303-21;HEADER;FILE_SCHEMA(('IFC4'));ENDSEC;DATA;
  #1=IFCPROJECT('A',$,$,$,$,$,$,(#6),#2);
  #2=IFCUNITASSIGNMENT((#3));#3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
  #4=IFCCARTESIANPOINT((0.,0.,0.));#5=IFCAXIS2PLACEMENT3D(#4,$,$);
@@ -84,11 +108,38 @@ fn ifc_platzierung() {
  #13=IFCSHAPEREPRESENTATION(#6,'Body','SweptSolid',(#14));
  #14=IFCEXTRUDEDAREASOLID(#15,#5,#16,1.);
  #15=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.2,0.5);#16=IFCDIRECTION((0.,0.,1.));ENDSEC;END-ISO-10303-21;";
-    let (_, refs, b, ..) = ifc::read(s, &["#9".into(), "#10".into()]).unwrap();
-    assert_eq!(refs[1], [2000., 0., 6400.]);
-    assert_eq!(b[0].lo, [1900., -250., 6400.]);
-    let mut c = b[0].clone();
-    c.lo[2] = b[0].hi[2];
-    c.hi[2] += 100.;
-    assert_eq!(measure(&c, &b[0]).1, 0.);
+
+#[test]
+fn schräge_körper_und_abstand() {
+    let b = Body {
+        id: "test".into(),
+        kind: "test".into(),
+        lo: [-500., -50., 0.],
+        hi: [500., 50., 100.],
+        mesh: Default::default(),
+    };
+    let at = |y: f64| {
+        crate::geometrie::body(
+            "rot".into(),
+            "B".into(),
+            crate::geometrie::faces(&b)
+                .into_iter()
+                .map(|t| {
+                    t.map(|[a, b, z]| {
+                        [
+                            (a - b - y) * 0.5_f64.sqrt(),
+                            (a + b + y) * 0.5_f64.sqrt(),
+                            z,
+                        ]
+                    })
+                })
+                .collect(),
+        )
+    };
+    let a = at(0.);
+    assert!(crate::geometrie::closed(&a.mesh));
+    assert!(bounds(&a, &at(130.)).1 < 0.);
+    assert!((measure(&a, &at(130.)).1 - 30.).abs() < 1e-6);
+    assert!(measure(&a, &at(100.)).1.abs() < 1e-6);
+    assert!(measure(&a, &at(90.)).1 < 0.);
 }

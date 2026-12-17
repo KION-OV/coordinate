@@ -2,9 +2,9 @@
 
 **BIM-Koordination** · Entwicklungsstand 0.1.0
 
-Zwei IFC4-Fachmodelle in den PLAN-Bezug einpassen, rechteckige Körper prüfen und Vorgänge als BCF 3.0 austauschen.
+Zwei IFC-Fachmodelle am schreibgeschützten PLAN-Projekt ausrichten, Durchdringungen und Mindestabstände prüfen, Rückfragen als BCF 3.0 austauschen und neue Revisionen vergleichen.
 
-**[Fachmodelle einpassen, prüfen und nachverfolgen](docs/Fachmodelle.md)** · Im Beispiel unter Fachmodelle mit „+1 Geschoss“ beginnen.
+**[Fachmodelle einpassen, prüfen und nachverfolgen](docs/Fachmodelle.md)** · Für ein eigenes Projekt mit Strg+O die .kplan öffnen. Unter Fachmodelle beide IFC-Dateien, Stände und Kontrollpunkte wählen. Für die getrennte Rechenprobe „+1 Geschoss“ wählen.
 
 [Arbeitsablauf](#ausprobieren) · [Produktziel](docs/Produkt.md) · [Websitetext](docs/Website.md) · [Arbeitspakete](docs/Arbeitspakete.md) · [Design](docs/Design.md) · [PLAN und Astra](docs/Anbindung.md)
 
@@ -28,9 +28,9 @@ Am Ausgangspunkt beträgt die Überdeckung 80 mm. Mit 50 mm Zielabstand ergibt s
 
 **Entwicklungsgrenze**
 
-Der Übungsschnitt verwendet vereinfachte Quader. Unter Fachmodelle arbeitet ein begrenzter IFC4-Prüfkern mit orthogonalen Körpern und lokalem BCF-Dateiaustausch. Eine allgemeine IFC-Prüfung, CDE-Übertragung und Freigabe stehen aus.
+Der Übungsschnitt verwendet vereinfachte Quader. Die Prüfung kombiniert analytische Quader und geschlossene IFC-Netze. Offene oder nicht aufgelöste Geometrie benötigt eine fachliche Kontrolle. CDE-Übertragung und Freigabe sind eigenständige Schritte.
 
-Astra verwendet hier lokale Regeln. Vorschläge lassen sich prüfen, übernehmen und zurücknehmen. Ein KI-Dienst ist noch nicht angebunden. Der [Produktentwurf](docs/Produkt.md) beschreibt den geplanten Ausbau.
+Der Schnitt nutzt lokale Regeln. Im Bereich Fachmodelle kann Astra zusätzlich ein lokales Sprachmodell ansprechen. Vorschläge lassen sich prüfen, bearbeiten, übernehmen und zurücknehmen. Der [Produktentwurf](docs/Produkt.md) beschreibt den geplanten Ausbau.
 
 ## Mit einem PLAN-Projekt arbeiten
 
@@ -59,7 +59,7 @@ cargo run --locked -- --grat
 
 **Nächster konkreter Schritt**
 
-Den Ablauf mit zwei echten Lieferungen und einem unabhängigen BCF-Programm abnehmen. PLAN-Registrierung, Snapshot-Identität und Rechte mit der Gesamtkoordination abstimmen.
+Den Ablauf mit zwei echten Lieferungen und einem unabhängigen BCF-Programm abnehmen. Den Rückkanal mit einem aktiven PLAN-Auftrag und einem lokal installierten Modell im Einsatz prüfen.
 
 Die [Entwicklungsanleitung](docs/Entwicklung.md) beschreibt die Codebereiche, den optionalen Windows-Build und die Testdaten. [Design.html](docs/Design.html) nach dem Klonen direkt im Browser öffnen. Die Galerie enthält den laufenden Arbeitsplatz und 2 Entwurfsansichten. Die Anzeige auf GitHub funktioniert über [Design.md](docs/Design.md).
 

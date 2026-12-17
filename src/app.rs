@@ -837,17 +837,18 @@ impl App {
         ui.add_space(3.);
         ui.label(&hint);
         ui.add_space(4.);
-        if primary(
-            ui,
-            if federation {
-                "Vorschlag anwenden"
-            } else if demo {
-                AKTION
-            } else {
-                "Prüfhinweis vormerken"
-            },
-        )
-        .clicked()
+        if (!federation || self.stand.koord.can_propose())
+            && primary(
+                ui,
+                if federation {
+                    "Regelvorschlag anwenden"
+                } else if demo {
+                    AKTION
+                } else {
+                    "Prüfhinweis vormerken"
+                },
+            )
+            .clicked()
         {
             if federation {
                 let alt = self.stand.clone();
@@ -881,9 +882,17 @@ impl App {
             ui.label(RichText::new("Im Entwurf").font(sem(13.)).color(GUT));
             ui.label(txt(t));
         }
-        ui.label(txt(
-            "Vorschläge folgen lokalen Regeln. Kein KI-Dienst verbunden.",
-        ));
+        if federation {
+            let before = self.stand.clone();
+            self.stand
+                .koord
+                .assistant(ui, &self.plan, &mut self.koord_view);
+            self.merke(before, "Astra · KI-Vorschlag");
+        } else {
+            ui.label(txt(
+                "Lokale Regeln. Die optionale KI steht unter Fachmodelle bereit.",
+            ));
+        }
         ui.separator();
         ui.add_space(3.);
         ui.label(bold("Eigene Notiz", 14.));
@@ -999,7 +1008,7 @@ impl App {
                 Seite::Hilfe=>{
                     ui.label(title(NAME,20.));ui.label(KURZ);band(ui,"Bedienung");
                     for a in ["Strg+K öffnet die Suche. Wähle mit den Pfeiltasten und bestätige mit Eingabe. Esc führt zurück.","Strg+O öffnet eine .kplan-Datei. Du kannst sie auch auf das Fenster ziehen. Zum Laden eines Fachentwurfs zuerst denselben PLAN-Stand öffnen.","Strg+S sichert eine neue .json-Datei. Vorhandene Dateien bleiben unverändert. Strg+Z nimmt einen Arbeitsschritt zurück, Strg+Y wiederholt ihn.","Die Lupe und das Menü sind auch bei schmalen Fenstern erreichbar. Details zeigt Auswahl und Astra. F1 öffnet die Hilfe."]{ui.label(a);}
-                    band(ui,"Entwicklungsstand");ui.label(GRENZE);ui.label("Der lokale Vorschlag dient dem Test der Bedienung. Es gibt keinen externen KI-Aufruf, keine automatische Freigabe und keinen Versand.");
+                    band(ui,"Entwicklungsstand");ui.label(GRENZE);ui.label("Unter Fachmodelle lassen sich eigene IFC-Lieferungen prüfen und BCF-Dateien austauschen. Astra bietet Regeln und eine optionale lokale KI. Keine automatische Freigabe und kein Versand.");
                     if ui.button("Zurück").clicked(){self.weg(self.letzte)}
                 }
             }
