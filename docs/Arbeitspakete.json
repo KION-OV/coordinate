@@ -1,0 +1,52 @@
+[
+  {
+    "code": "COORDINATE-01",
+    "product": "KIONOV.coordinate",
+    "title": "Fachmodelle einpassen",
+    "detail": "Einheiten und Bezugspunkte anzeigen. Verschiebung und Drehung vor dem Prüflauf bestätigen.",
+    "accept": "Ein absichtlich um ein Geschoss verschobenes Modell verhindert die fachliche Auswertung, bis die Referenzpunkte übereinstimmen.",
+    "source": "PLAN · federation",
+    "order": 1,
+    "state": "Vorgeschlagen"
+  },
+  {
+    "code": "COORDINATE-02",
+    "product": "KIONOV.coordinate",
+    "title": "Geometrie prüfen",
+    "detail": "Überlappende Begrenzungsboxen nur als Vorauswahl nutzen. Exakte Schnitt- oder Distanzprüfung nachführen.",
+    "accept": "Bei einem rechtwinkligen Testkörper misst der Prüfkern 80 mm Überdeckung. Bloß berührende Flächen werden bei der Regel „positive Überdeckung“ nicht als Kollision gezählt.",
+    "source": "PLAN · federation",
+    "order": 2,
+    "state": "Vorgeschlagen"
+  },
+  {
+    "code": "COORDINATE-03",
+    "product": "KIONOV.coordinate",
+    "title": "Astra und Gruppierung",
+    "detail": "Drei räumlich nahe Treffer an LK-12 und UZ-04 zu K-017 bündeln. Jede Quelle einzeln auswählbar halten.",
+    "accept": "Der Beispielsatz liefert zwölf Treffer in sieben Gruppen. Alle zwölf Kennungen sind genau einmal vertreten. Ein zweiter räumlich getrennter Konflikt desselben Paares bleibt separat.",
+    "source": "PLAN · federation",
+    "order": 3,
+    "state": "Vorgeschlagen"
+  },
+  {
+    "code": "COORDINATE-04",
+    "product": "KIONOV.coordinate",
+    "title": "BCF-Rundlauf",
+    "detail": "Betreff, Kommentar, Modellverweise, Kamera, Auswahl und Bild exportieren. Mit einem unabhängigen Werkzeug öffnen und Rückmeldung importieren.",
+    "accept": "Die Rückmeldung landet über dieselbe Themenkennung in K-017. Wiederholter Import verdoppelt keinen Kommentar.",
+    "source": "PLAN · federation",
+    "order": 4,
+    "state": "Vorgeschlagen"
+  },
+  {
+    "code": "COORDINATE-05",
+    "product": "KIONOV.coordinate",
+    "title": "Nachprüfung",
+    "detail": "Alt und neu mit denselben Regeln abgleichen. Fehlende Geometrie als ungeklärten Fall führen.",
+    "accept": "Verschobener Kanal ohne Überschneidung erlaubt den Abschlussvorschlag. Fehlender Kanal bewirkt keine automatische Erledigung.",
+    "source": "PLAN · federation",
+    "order": 5,
+    "state": "Vorgeschlagen"
+  }
+]
