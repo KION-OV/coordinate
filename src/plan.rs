@@ -38,6 +38,8 @@ impl Bauteil {
     }
 }
 pub struct Plan {
+    pub source_path: Option<std::path::PathBuf>,
+    pub snapshot: Option<(String, String, String)>,
     pub name: String,
     pub bezug: Bezug,
     pub teile: Vec<Bauteil>,
@@ -57,6 +59,10 @@ struct Book {
 }
 #[derive(Deserialize)]
 struct Meta {
+    #[serde(rename = "modelId")]
+    model_id: Option<String>,
+    #[serde(rename = "snapshotHash")]
+    snapshot_hash: Option<String>,
     project: String,
     uid: String,
     revision: String,
@@ -148,6 +154,12 @@ impl Plan {
             }
         }
         Self {
+            source_path: None,
+            snapshot: Some((
+                d["base"]["modelId"].as_str().unwrap().into(),
+                d["base"]["revisionId"].as_str().unwrap().into(),
+                d["snapshotHash"].as_str().unwrap().into(),
+            )),
             name: "Campus Lindenhof".into(),
             bezug: Bezug {
                 projekt_id: d["base"]["projectId"].as_str().unwrap().into(),
@@ -244,6 +256,20 @@ impl Plan {
         }
         let meta = h.book.meta;
         Ok(Self {
+            source_path: Some(path.to_owned()),
+            snapshot: meta
+                .model_id
+                .zip(meta.snapshot_hash)
+                .filter(|(m, h)| {
+                    !m.trim().is_empty()
+                        && !meta.revision.trim().is_empty()
+                        && h.len() == 71
+                        && h.starts_with("sha256:")
+                        && h[7..]
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+                })
+                .map(|(m, h)| (m, meta.revision.clone(), h)),
             name: meta.project,
             bezug: Bezug {
                 projekt_id: meta.uid,

@@ -10,11 +10,13 @@ use std::{
     io::{Read, Write},
     path::Path,
 };
-const LIMIT: u64 = 512 * 1024;
+const LIMIT: u64 = 16 * 1024 * 1024;
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Stand {
     pub fach: Fach,
+    #[serde(default)]
+    pub koord: crate::koord::Stand,
     pub notiz: String,
     pub markierung: Option<String>,
     pub vorschlag: Option<String>,
@@ -34,12 +36,13 @@ fn pruefen(p: &Plan, s: &Stand) -> Result<(), String> {
     if s.markierung.as_ref().is_some_and(|k| p.index(k).is_none()) {
         return Err("Die Objektkennung fehlt im geladenen Modell.".into());
     }
+    s.koord.validate(p)?;
     if !s.fach.gueltig() {
         return Err("Fachwerte liegen außerhalb des unterstützten Bereichs.".into());
     }
     Ok(())
 }
-pub fn lesen(path: &Path, p: &Plan) -> Result<Stand, String> {
+fn datei(path: &Path) -> Result<Datei, String> {
     let f = fs::File::open(path).map_err(|e| e.to_string())?;
     if !f.metadata().map_err(|e| e.to_string())?.is_file() {
         return Err("Bitte eine reguläre Datei wählen.".into());
@@ -49,19 +52,36 @@ pub fn lesen(path: &Path, p: &Plan) -> Result<Stand, String> {
         .read_to_end(&mut b)
         .map_err(|e| e.to_string())?;
     if b.len() as u64 > LIMIT {
-        return Err("Der Fachentwurf ist größer als 512 KiB.".into());
+        return Err("Der Fachentwurf ist größer als 16 MiB.".into());
     }
     let data: Datei = serde_json::from_slice(&b)
         .map_err(|_| format!("Kein gültiger {}-Entwurf.", profil::NAME))?;
     if data.format != "kionov.fach/1" || data.modul != profil::ID {
         return Err("Der Entwurf gehört zu einer anderen Anwendung oder Formatversion.".into());
     }
+    Ok(data)
+}
+pub fn vorrevision(path: &Path, p: &Plan) -> Result<crate::koord::Stand, String> {
+    let d = datei(path)?;
+    if d.quelle.beispiel
+        || p.bezug.beispiel
+        || d.quelle.projekt_id != p.bezug.projekt_id
+        || p.bezug == d.quelle
+    {
+        return Err("Eine andere reale Revision desselben Projekts auswählen.".into());
+    }
+    d.entwurf.koord.verify_run()?;
+    d.entwurf.koord.history_only(&d.quelle)
+}
+pub fn lesen(path: &Path, p: &Plan) -> Result<Stand, String> {
+    let data = datei(path)?;
     if p.bezug != data.quelle {
         return Err(
             "Projekt oder Revision weichen ab. Öffne zuerst den zugehörigen PLAN-Stand.".into(),
         );
     }
     pruefen(p, &data.entwurf)?;
+    data.entwurf.koord.verify_run()?;
     Ok(data.entwurf)
 }
 pub fn speichern(path: &Path, p: &Plan, s: &Stand) -> Result<(), String> {

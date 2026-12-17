@@ -1,5 +1,8 @@
 # Arbeitspakete für KIONOV.coordinate
 
+**Aktueller Umsetzungsstand** · [Lokaler Ablauf für COORDINATE-01 bis 05, Testfälle und Grenzen](Fachmodelle.md). Die Abnahme mit echten Lieferungen und einer zweiten BIM-Anwendung steht aus.
+
+
 Die folgenden Pakete beschreiben den geplanten Ausbau. Ein Paket bleibt offen, bis sein Abnahmekriterium an der integrierten Anwendung geprüft wurde.
 
 ## Zuerst umsetzen

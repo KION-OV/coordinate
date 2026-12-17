@@ -1,5 +1,8 @@
 # KIONOV.plan und Astra in KIONOV.coordinate
 
+**Aktueller Umsetzungsstand** · [Lokaler Ablauf für COORDINATE-01 bis 05, Testfälle und Grenzen](Fachmodelle.md). Die Abnahme mit echten Lieferungen und einer zweiten BIM-Anwendung steht aus.
+
+
 ## Im aktuellen Programm
 
 Der lokale Leser öffnet einen gespeicherten Stand im SQLite-Format 2. Die Verbindung ist schreibgeschützt. Header, Schema, Revision und SHA-256-Prüfwerte der Daten werden geprüft. Die Objektverweise müssen mit den Ebenen und den zugehörigen Wänden übereinstimmen. Ein fremdes Format, eine unvollständige Zuordnung oder beschädigte Prüfdaten führen zu einer Fehlermeldung. Der bisher geöffnete Stand bleibt verfügbar.

@@ -1,0 +1,521 @@
+//! Lokale Registrierung, geometrische Prüfung und revisionsübergreifende Themen.
+use crate::{anzeige::band, bcf, design::*, ifc, plan::Plan};
+use eframe::egui::*;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::Write,
+    path::Path,
+};
+pub type V = [f64; 3];
+type R<T> = Result<T, String>;
+pub fn hash(data: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(data))
+}
+pub fn uuid(s: &str) -> String {
+    let h = hash(s.as_bytes());
+    let h = &h[7..];
+    format!(
+        "{}-{}-5{}-a{}-{}",
+        &h[..8],
+        &h[8..12],
+        &h[13..16],
+        &h[17..20],
+        &h[20..32]
+    )
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Body {
+    pub id: String,
+    pub kind: String,
+    pub lo: V,
+    pub hi: V,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct Model {
+    source: String,
+    origin: V,
+    name: String,
+    revision: String,
+    hash: String,
+    factor: f64,
+    refs: [V; 2],
+    bodies: Vec<Body>,
+    skipped: Vec<String>,
+    shift: V,
+    turn: i32,
+    confirmed: bool,
+}
+fn rot([x, y, z]: V, n: i32) -> V {
+    match n.rem_euclid(4) {
+        1 => [-y, x, z],
+        2 => [-x, -y, z],
+        3 => [y, -x, z],
+        _ => [x, y, z],
+    }
+}
+fn sub(a: V, b: V) -> V {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn dist(a: V, b: V) -> f64 {
+    sub(a, b).iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+impl Model {
+    fn at(&self, p: V) -> V {
+        let q = rot(p, self.turn);
+        std::array::from_fn(|i| q[i] + self.shift[i])
+    }
+    fn residual(&self, target: [V; 2]) -> f64 {
+        (0..2)
+            .map(|i| dist(target[i], self.at(self.refs[i])))
+            .fold(0., f64::max)
+    }
+    fn suggest(&mut self, t: [V; 2]) {
+        let a = sub(self.refs[1], self.refs[0]);
+        let b = sub(t[1], t[0]);
+        self.turn = (0..4)
+            .min_by(|x, y| dist(rot(a, *x), b).total_cmp(&dist(rot(a, *y), b)))
+            .unwrap();
+        self.shift = sub(t[0], rot(self.refs[0], self.turn));
+        self.confirmed = false
+    }
+    fn placed(&self, b: &Body) -> Body {
+        let (a, c) = (self.at(b.lo), self.at(b.hi));
+        Body {
+            lo: std::array::from_fn(|i| a[i].min(c[i])),
+            hi: std::array::from_fn(|i| a[i].max(c[i])),
+            ..b.clone()
+        }
+    }
+}
+#[derive(Deserialize)]
+struct Link {
+    name: String,
+    revision: String,
+    file: String,
+    hash: String,
+    refs: [String; 2],
+}
+#[derive(Deserialize)]
+struct Delivery {
+    project: String,
+    plan_digest: String,
+    target_m: [V; 2],
+    links: [Link; 2],
+    wall_base_m: BTreeMap<String, f64>,
+    request: Option<Value>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Hit {
+    pub key: String,
+    pub pair: [String; 2],
+    pub models: [String; 2],
+    pub point: V,
+    pub gap: f64,
+    pub shapes: [Body; 2],
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct Issue {
+    rule: Option<(u32, [String; 2])>,
+    pub guid: String,
+    pub title: String,
+    pub note: String,
+    pub owner: String,
+    pub comments: BTreeMap<String, String>,
+    pub hits: Vec<Hit>,
+    pub status: String,
+    pub log: Vec<String>,
+    pub closed: bool,
+    pub reason: String,
+    pub until: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+pub struct Stand {
+    models: Vec<Model>,
+    target: [V; 2],
+    request: Option<Value>,
+    rule: u32,
+    classes: [String; 2],
+    run: Option<String>,
+    issues: Vec<Issue>,
+    selected: usize,
+    returns: BTreeMap<String, Value>,
+}
+#[derive(Default)]
+pub struct View {
+    delivery: Option<std::path::PathBuf>,
+    path: String,
+    pub msg: String,
+    filter: String,
+    hit: usize,
+}
+fn load(path: &Path, limit: u64) -> R<Vec<u8>> {
+    let m = fs::metadata(path).map_err(|e| e.to_string())?;
+    if !m.is_file() || m.len() > limit {
+        return Err("Datei fehlt oder ist zu groß".into());
+    }
+    fs::read(path).map_err(|e| e.to_string())
+}
+fn fresh(path: &Path, bytes: &[u8]) -> R<()> {
+    let mut f = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+        .map_err(|e| e.to_string())?;
+    f.write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .map_err(|e| e.to_string())?;
+    if fs::read(path).map_err(|e| e.to_string())? != bytes {
+        return Err("Dateiprüfung fehlgeschlagen".into());
+    }
+    Ok(())
+}
+fn check_request(p: &Plan, r: &Value) -> R<()> {
+    let Some((model, rev, snapshot)) = &p.snapshot else {
+        return Err(
+            "PLAN liefert noch keine bestätigte Snapshot-Identität. Rückgabe gesperrt.".into(),
+        );
+    };
+    let mut seen = HashSet::new();
+    if r.as_object().map(|v| v.len()) != Some(11)
+        || r["schemaVersion"] != "kionov.plan-handoff/1"
+        || r["source"] != "KIONOV.plan"
+        || r["appId"] != "coordinate"
+        || r["scope"] != "federation"
+        || r["tool"] != "draftTopic"
+        || r["projectId"] != p.bezug.projekt_id
+        || r["modelId"] != *model
+        || r["revisionId"] != *rev
+        || r["snapshotHash"] != *snapshot
+        || !r["operationId"]
+            .as_str()
+            .is_some_and(|x| !x.trim().is_empty())
+        || !r["focus"].as_array().is_some_and(|a| {
+            a.iter().all(|v| {
+                v.as_str()
+                    .is_some_and(|x| !x.trim().is_empty() && seen.insert(x))
+            })
+        })
+    {
+        return Err("Auftrag passt nicht zum PLAN-Stand.".into());
+    }
+    Ok(())
+}
+fn measure(a: &Body, b: &Body) -> (V, f64) {
+    let lo: V = std::array::from_fn(|i| a.lo[i].max(b.lo[i]));
+    let hi: V = std::array::from_fn(|i| a.hi[i].min(b.hi[i]));
+    let d = sub(lo, hi);
+    let max = d.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    (
+        std::array::from_fn(|i| (lo[i] + hi[i]) / 2.),
+        if max <= 0. {
+            max
+        } else {
+            dist(d.map(|x| x.max(0.)), [0.; 3])
+        },
+    )
+}
+fn valid(b: &Body) -> bool {
+    !b.id.is_empty()
+        && (0..3).all(|i| b.lo[i].abs() < 1e12 && b.hi[i].abs() < 1e12 && b.lo[i] < b.hi[i])
+}
+fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model> {
+    let mut bodies = vec![];
+    let mut skipped = vec![];
+    for (token, z) in bases {
+        let w = &p.teile[p.index(&token).ok_or("PLAN-Wand fehlt")?];
+        if w.art != "Wand"
+            || w.dicke <= 0.
+            || w.hoehe <= 0.
+            || w.laenge() == 0.
+            || (w.a.x != w.b.x && w.a.y != w.b.y)
+            || p.teile.iter().any(|b| b.bezug.as_ref() == Some(&token))
+        {
+            skipped.push(token);
+            continue;
+        }
+        let x = if w.a.x == w.b.x { w.dicke / 2. } else { 0. };
+        let y = if w.a.y == w.b.y { w.dicke / 2. } else { 0. };
+        bodies.push(Body {
+            id: token,
+            kind: "WAND".into(),
+            lo: [w.a.x.min(w.b.x) - x, w.a.y.min(w.b.y) - y, z].map(|v| v * 1000.),
+            hi: [w.a.x.max(w.b.x) + x, w.a.y.max(w.b.y) + y, z + w.hoehe].map(|v| v * 1000.),
+        })
+    }
+    Ok(Model {
+        source: p.bezug.projekt_id.clone(),
+        origin: [0.; 3],
+        name: "PLAN".into(),
+        revision: p.bezug.revision.clone(),
+        hash: p.bezug.digest.clone(),
+        factor: 1000.,
+        refs: target,
+        bodies,
+        skipped,
+        shift: [0.; 3],
+        turn: 0,
+        confirmed: true,
+    })
+}
+impl Stand {
+    pub fn validate(&self, p: &Plan) -> R<()> {
+        if self.models.is_empty()
+            && self.run.is_none()
+            && self
+                .issues
+                .iter()
+                .all(|q| !q.hits.is_empty() && q.hits.iter().all(|h| h.shapes.iter().all(valid)))
+        {
+            return Ok(());
+        }
+        if self.models.len() != 3
+            || self.models[0].hash != p.bezug.digest
+            || self.models[0].name != "PLAN"
+            || dist(
+                [self.target[0][0], self.target[0][1], 0.],
+                [self.target[1][0], self.target[1][1], 0.],
+            ) < 1.
+            || self.models.iter().any(|m| {
+                !(0..=3).contains(&m.turn)
+                    || m.name.trim().is_empty()
+                    || m.revision.trim().is_empty()
+                    || m.bodies.iter().any(|b| !valid(b))
+            })
+            || self
+                .issues
+                .iter()
+                .any(|i| i.hits.is_empty() || i.hits.iter().any(|h| !h.shapes.iter().all(valid)))
+        {
+            return Err("Unvollständige Modelle, Bezugspunkte oder Vorgänge".into());
+        }
+        Ok(())
+    }
+    fn ready(&self) -> bool {
+        self.models.len() == 3
+            && self
+                .models
+                .iter()
+                .all(|m| m.confirmed && m.residual(self.target) <= 1.)
+    }
+    fn current(&self, p: &Plan, v: &View) -> R<()> {
+        if p.bezug.beispiel {
+            return Ok(());
+        }
+        let file = p.source_path.as_ref().ok_or("PLAN-Datei fehlt")?;
+        let latest = Plan::oeffnen(file, &std::sync::atomic::AtomicBool::new(false))?;
+        if latest.bezug != p.bezug || latest.snapshot != p.snapshot {
+            return Err("PLAN geändert. Projekt erneut öffnen.".into());
+        }
+        let path = v.delivery.as_ref().ok_or(
+            "Bitte die Lieferung erneut laden, damit die IFC-Prüfwerte bestätigt werden können.",
+        )?;
+        let mut check = Self::default();
+        check.import(p, path)?;
+        if check.request != self.request
+            || check.target != self.target
+            || check.models.iter().zip(&self.models).any(|(a, b)| {
+                a.hash != b.hash
+                    || a.name != b.name
+                    || a.revision != b.revision
+                    || a.refs != b.refs
+                    || a.bodies != b.bodies
+            })
+        {
+            return Err("Lieferung geändert. Neu laden und prüfen.".into());
+        }
+        Ok(())
+    }
+    fn import(&mut self, p: &Plan, path: &Path) -> R<()> {
+        if p.bezug.beispiel {
+            return Err("Für echte Lieferungen zuerst .kplan öffnen.".into());
+        }
+        let d: Delivery =
+            serde_json::from_slice(&load(path, 2_000_000)?).map_err(|e| e.to_string())?;
+        if d.project != p.bezug.projekt_id || d.plan_digest != p.bezug.digest {
+            return Err("Lieferung gehört zu einem anderen PLAN-Stand.".into());
+        }
+        let target = d.target_m.map(|a| a.map(|v| v * 1000.));
+        let mut models = vec![plan_model(p, target, d.wall_base_m)?];
+        for l in d.links {
+            if Path::new(&l.file).file_name().and_then(|s| s.to_str()) != Some(&l.file)
+                || !l.file.to_lowercase().ends_with(".ifc")
+                || l.file.contains([':', '/', '\\'])
+                || models.iter().any(|m| m.name == l.name)
+            {
+                return Err("Zwei eindeutige Fachmodelle im Lieferordner erforderlich".into());
+            }
+            let file = path.with_file_name(l.file);
+            if file.is_symlink() {
+                return Err("Keine verlinkten Dateien".into());
+            }
+            let b = load(&file, 64_000_000)?;
+            if hash(&b) != l.hash {
+                return Err(format!("{} · IFC-Prüfwert weicht ab", l.name));
+            }
+            let (factor, refs, bodies, skipped, source, origin) = ifc::read(
+                std::str::from_utf8(&b).map_err(|_| "IFC bitte als UTF-8 speichern")?,
+                &l.refs,
+            )?;
+            models.push(Model {
+                source,
+                origin,
+                name: l.name,
+                revision: l.revision,
+                hash: l.hash,
+                factor,
+                refs,
+                bodies,
+                skipped,
+                shift: [0.; 3],
+                turn: 0,
+                confirmed: false,
+            })
+        }
+        models[1..].sort_by(|a, b| a.name.cmp(&b.name));
+        let next = Self {
+            target,
+            models,
+            request: d.request,
+            run: None,
+            ..self.clone()
+        };
+        next.validate(p)?;
+        *self = next;
+        Ok(())
+    }
+    fn demo(&mut self, p: &Plan, mode: usize) -> R<()> {
+        if !p.bezug.beispiel {
+            return Err("Nur im Beispiel verfügbar".into());
+        }
+        let target = [[0.; 3], [6000., 0., 0.]];
+        let mut models = vec![plan_model(p, target, BTreeMap::new())?];
+        for j in 0..2 {
+            let mut bodies = vec![];
+            for i in 0..7 {
+                let n = if i == 0 {
+                    3
+                } else if i < 4 {
+                    2
+                } else {
+                    1
+                };
+                for k in 0..if j == 0 { 1 } else { n } {
+                    if i == 0 && j == 1 && mode == 2 {
+                        continue;
+                    }
+                    let x = i as f64 * 4000.;
+                    let y = k as f64 * 300.;
+                    let z = if mode == 1 && i == 0 { 2650. } else { 2780. };
+                    let (id, kind, lo, hi) = if j == 0 {
+                        (
+                            if i == 0 {
+                                "UZ-04".into()
+                            } else {
+                                format!("UZ-{i}B")
+                            },
+                            "IFCBEAM",
+                            [x - 175., -500., 2700.],
+                            [x + 175., 1000., 3250.],
+                        )
+                    } else {
+                        (
+                            if i == 0 {
+                                "LK-12".into()
+                            } else {
+                                format!("LK-{i}A")
+                            },
+                            "IFCDUCTSEGMENT",
+                            [x - 1500., y - 100., z - 300.],
+                            [x + 1500., y + 100., z],
+                        )
+                    };
+                    bodies.push(Body {
+                        id,
+                        kind: kind.into(),
+                        lo,
+                        hi,
+                    })
+                }
+            }
+            let mut refs = target;
+            if j == 1 && mode == 3 {
+                for r in &mut refs {
+                    r[2] += 3200.
+                }
+                for b in &mut bodies {
+                    b.lo[2] += 3200.;
+                    b.hi[2] += 3200.
+                }
+            }
+            models.push(Model {
+                source: "Test".into(),
+                origin: [0.; 3],
+                name: ["Tragwerk", "Lüftung"][j].into(),
+                revision: format!("Test {mode}"),
+                hash: hash(&serde_json::to_vec(&bodies).unwrap()),
+                factor: 1.,
+                refs,
+                bodies,
+                skipped: vec![],
+                shift: [0.; 3],
+                turn: 0,
+                confirmed: false,
+            })
+        }
+        if self.models.is_empty() {
+            self.rule = 50
+        }
+        self.models = models;
+        self.target = target;
+        self.run = None;
+        self.request = Some(
+            serde_json::from_str::<Value>(include_str!("../beispiele/uebergabe.json")).unwrap()
+                ["request"]
+                .clone(),
+        );
+        Ok(())
+    }
+}
+
+#[path = "arbeitsplatz.rs"]
+mod arbeitsplatz;
+#[path = "pruefung.rs"]
+mod pruefung;
+
+impl Stand {
+    pub fn history_only(self, base: &crate::plan::Bezug) -> R<Self> {
+        if self.models.first().is_none_or(|m| m.hash != base.digest)
+            || self.issues.is_empty()
+            || self
+                .issues
+                .iter()
+                .any(|q| q.hits.is_empty() || q.hits.iter().any(|h| !h.shapes.iter().all(valid)))
+        {
+            return Err("Vorstand ohne gültige Vorgänge".into());
+        }
+        Ok(Self {
+            issues: self.issues,
+            returns: self.returns,
+            rule: self.rule,
+            classes: self.classes,
+            ..Default::default()
+        })
+    }
+    pub fn verify_run(&self) -> R<()> {
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|x| !self.ready() || *x != self.signature())
+        {
+            return Err("Prüfstand stimmt nicht mit Modell und Regeln überein.".into());
+        }
+        Ok(())
+    }
+}
+#[cfg(test)]
+#[path = "faelle.rs"]
+mod faelle;

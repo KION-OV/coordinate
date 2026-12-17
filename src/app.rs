@@ -19,6 +19,7 @@ use std::{
 };
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Seite {
+    Federation,
     Arbeit,
     Modell,
     Projekt,
@@ -29,6 +30,7 @@ impl Seite {
     fn titel(self) -> &'static str {
         match self {
             Self::Arbeit => TITEL,
+            Self::Federation => "Fachmodelle",
             Self::Modell => "Modell aus KIONOV.plan",
             Self::Projekt => "Projektstand",
             Self::Verlauf => "Bearbeitungsverlauf",
@@ -75,6 +77,7 @@ pub struct App {
     letzte: Seite,
     plan: Plan,
     stand: Stand,
+    koord_view: crate::koord::View,
     gesichert: Stand,
     wahl: Option<String>,
     historie: Vec<Schritt>,
@@ -134,6 +137,7 @@ impl App {
             schmal: false,
             plan: p,
             stand: Stand::default(),
+            koord_view: Default::default(),
             gesichert: Stand::default(),
             wahl,
             historie: Vec::new(),
@@ -237,6 +241,7 @@ impl App {
         self.wahl = startziel(&p);
         self.plan = p;
         self.stand = Stand::default();
+        self.koord_view = Default::default();
         self.gesichert = self.stand.clone();
         self.historie.clear();
         self.wieder.clear();
@@ -308,6 +313,7 @@ impl App {
             },
             Datei::Entwurf => match entwurf::lesen(path, &self.plan) {
                 Ok(s) => {
+                    self.koord_view = Default::default();
                     self.stand = s.clone();
                     self.gesichert = s;
                     self.historie.clear();
@@ -320,7 +326,11 @@ impl App {
                     if let Some(v) = self.auswahl() {
                         self.plan.aktiv = v.geschoss;
                     }
-                    self.weg(Seite::Arbeit);
+                    self.weg(if self.stand.koord.loaded() {
+                        Seite::Federation
+                    } else {
+                        Seite::Arbeit
+                    });
                     self.melden("Entwurf zum aktuellen PLAN-Stand geöffnet.", false)
                 }
                 Err(e) => self.melden(e, true),
@@ -403,6 +413,7 @@ impl App {
             ));
         }
         for (titel, z) in [
+            ("Fachmodelle · Prüfmatrix · BCF", Seite::Federation),
             (BEREICH, Seite::Arbeit),
             ("Projektstand", Seite::Projekt),
             ("PLAN-Modell", Seite::Modell),
@@ -642,6 +653,7 @@ impl App {
                                 for (s, z) in [
                                     ("Projektstand", Seite::Projekt),
                                     ("PLAN-Modell", Seite::Modell),
+                                    ("Fachmodelle · Prüfmatrix · BCF", Seite::Federation),
                                     (BEREICH, Seite::Arbeit),
                                     ("Verlauf", Seite::Verlauf),
                                     ("Hilfe", Seite::Hilfe),
@@ -685,7 +697,13 @@ impl App {
                                 (Seite::Modell, "modell", "PLAN-Modell", 4),
                             ],
                         ),
-                        (GRUPPE, &[(Seite::Arbeit, ID, BEREICH, SYMBOL)]),
+                        (
+                            GRUPPE,
+                            &[
+                                (Seite::Federation, "fachmodelle", "Fachmodelle", 4),
+                                (Seite::Arbeit, ID, BEREICH, SYMBOL),
+                            ],
+                        ),
                         (
                             "ARBEIT",
                             &[
@@ -727,8 +745,11 @@ impl App {
     fn seitenleiste(&mut self, ui: &mut Ui) {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("AUSWAHL").font(sem(11.5)).color(SUB));
+        let federation = self.seite == Seite::Federation;
         let demo = self.plan.bezug.beispiel && self.seite == Seite::Arbeit;
-        if demo {
+        if federation {
+            ui.label(self.stand.koord.selection());
+        } else if demo {
             ui.label(title(OBJEKT, 19.));
             ui.label(txt(QUELLE));
             ui.add_space(6.);
@@ -791,7 +812,9 @@ impl App {
             ui.label(title("Astra", 19.));
             ui.label(txt("Lokale Vorschau"));
         });
-        let frage = if demo {
+        let frage = if federation {
+            "Welche Korrektur oder Rückfrage ergibt sich aus der Prüfung?"
+        } else if demo {
             AUFTRAG
         } else {
             "Welche Daten aus PLAN kann ich hier verwenden?"
@@ -804,7 +827,9 @@ impl App {
                 ui.set_width(ui.available_width());
                 ui.label(bold(frage, 13.));
             });
-        let hint = if demo {
+        let hint = if federation {
+            self.stand.koord.hint()
+        } else if demo {
             self.empfehlung()
         } else {
             fach::pruefe(&self.plan)
@@ -814,7 +839,9 @@ impl App {
         ui.add_space(4.);
         if primary(
             ui,
-            if demo {
+            if federation {
+                "Vorschlag anwenden"
+            } else if demo {
                 AKTION
             } else {
                 "Prüfhinweis vormerken"
@@ -822,7 +849,11 @@ impl App {
         )
         .clicked()
         {
-            if demo || !self.plan.bezug.beispiel {
+            if federation {
+                let alt = self.stand.clone();
+                self.stand.koord.propose();
+                self.merke(alt, "Astra · Fachmodelle");
+            } else if demo || !self.plan.bezug.beispiel {
                 self.astra()
             } else {
                 let alt = self.stand.clone();
@@ -913,6 +944,13 @@ impl App {
         card().show(ui,|ui|{
             ui.set_width(ui.available_width());
             match seite{
+                Seite::Federation=>{
+                    let old=self.stand.clone();
+                    if let Err(e)=self.stand.koord.show(ui,&self.plan,&mut self.koord_view){
+                        self.koord_view.msg=e.clone();ui.colored_label(RED,e);
+                    }
+                    if self.stand!=old{self.stand.vorschlag=None;self.merke(old,"Fachmodelle und Vorgänge")}
+                }
                 Seite::Arbeit if self.plan.bezug.beispiel=>{
                     let alt=self.stand.clone();
                     self.stand.fach.zeigen(ui,&self.plan);
@@ -930,6 +968,7 @@ impl App {
                     self.auswertung(ui);
                     ui.label(fach::pruefe(&self.plan));ui.label(txt(GRENZE));ui.add_space(8.);
                     ui.label(txt("Die Beispielrechnung bleibt getrennt. Die Planansicht zeigt die tatsächlich gelesenen Zeichenobjekte."));
+                    if ui.button("Fachmodelle einpassen").clicked(){self.weg(Seite::Federation)}
                     if ui.button("Im Modell nachsehen").clicked(){self.weg(Seite::Modell)}
                     if let Some(s)=&self.stand.vorschlag{band(ui,"Arbeitsauftrag");ui.label(s);}
                     if !self.stand.notiz.is_empty(){band(ui,"Eigene Notiz");ui.label(&self.stand.notiz);}
@@ -1203,6 +1242,7 @@ mod tests {
             let mut app = App::neu(&c, Plan::beispiel(), false, None);
             for z in [
                 Seite::Arbeit,
+                Seite::Federation,
                 Seite::Projekt,
                 Seite::Modell,
                 Seite::Verlauf,

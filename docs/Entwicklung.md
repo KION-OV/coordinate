@@ -1,5 +1,8 @@
 # Entwicklung von KIONOV.coordinate
 
+**Aktueller Umsetzungsstand** · [Lokaler Ablauf für COORDINATE-01 bis 05, Testfälle und Grenzen](Fachmodelle.md). Die Abnahme mit echten Lieferungen und einer zweiten BIM-Anwendung steht aus.
+
+
 Der eigenständige Einstieg liegt im Wurzelverzeichnis. Änderungen am Vorgängerprojekt sind für den Build nicht erforderlich.
 
 ## Herkunft
@@ -14,6 +17,9 @@ Aus [KIONOV.plan, Stand bf3fb6e](https://github.com/KION-OV/plan/tree/bf3fb6e9d3
 | [app.rs](../src/app.rs) | Arbeitsbereich, Suche, Astra, Tastatur, Verlauf und Wechsel des Modells |
 | [design.rs](../src/design.rs) und [anzeige.rs](../src/anzeige.rs) | Schriften, Menü, Symbole, Farben, Kennzahlen und Zeichenflächen |
 | [profil.rs](../src/profil.rs) | Identität und Einstiegstexte von KIONOV.coordinate |
+| [koord.rs](../src/koord.rs) und [ifc.rs](../src/ifc.rs) | Lieferung, Bezüge, IFC4-Teilmenge und Transformation |
+| [pruefung.rs](../src/pruefung.rs) und [arbeitsplatz.rs](../src/arbeitsplatz.rs) | Abstand, Gruppierung, Nachprüfung und Bedienung |
+| [bcf.rs](../src/bcf.rs) und [faelle.rs](../src/faelle.rs) | BCF 3.0 und synthetische Fachfälle |
 | [fach.rs](../src/fach.rs) | Fachzustand, Eingabeprüfung, lokaler Vorschlag und Arbeitsfläche |
 | [auswertung.rs](../src/auswertung.rs) | Objekte für die Koordination |
 | [kplan.rs](../src/kplan.rs) und [plan.rs](../src/plan.rs) | SQLite-Leser, Inhaltsprüfung, Typzuordnung und Ebenen |
@@ -36,6 +42,6 @@ Die Sichtprobe in diesem Repository stammt aus der nativen Windows-Anwendung. Di
 
 ## Grenzen des aktuellen Stands
 
-Der Schnitt verwendet vereinfachte Quader. Ein vollständiger IFC-Prüflauf, BCF-Übertragung und die Freigabe einer Umplanung stehen aus.
+Der Schnitt verwendet vereinfachte Quader. Die Fachmodelle unterstützen ein begrenztes IFC4-Profil und lokale BCF-Dateien. Allgemeine IFC-Geometrie, CDE-Übertragung und Freigabe stehen aus.
 
 Das Programm verwendet keine Telemetrie und benötigt für die lokalen Beispiele keinen Netzzugriff. Aus Quellstand und Nutzertexten können vertrauliche Daten in einem selbst gespeicherten Entwurf entstehen. Nur synthetische Testfälle in dieses Repository aufnehmen. Das betrifft auch Bildschirmfotos und Ausgaben der Kommandozeile.

@@ -2,7 +2,9 @@
 
 **BIM-Koordination** · Entwicklungsstand 0.1.0
 
-Eine Kanalquerung gegen einen Unterzug prüfen, die kollidierende Geometrie zeigen und die notwendige Absenkung ausprobieren.
+Zwei IFC4-Fachmodelle in den PLAN-Bezug einpassen, rechteckige Körper prüfen und Vorgänge als BCF 3.0 austauschen.
+
+**[Fachmodelle einpassen, prüfen und nachverfolgen](docs/Fachmodelle.md)** · Im Beispiel unter Fachmodelle mit „+1 Geschoss“ beginnen.
 
 [Arbeitsablauf](#ausprobieren) · [Produktziel](docs/Produkt.md) · [Websitetext](docs/Website.md) · [Arbeitspakete](docs/Arbeitspakete.md) · [Design](docs/Design.md) · [PLAN und Astra](docs/Anbindung.md)
 
@@ -26,7 +28,7 @@ Am Ausgangspunkt beträgt die Überdeckung 80 mm. Mit 50 mm Zielabstand ergibt s
 
 **Entwicklungsgrenze**
 
-Der Schnitt verwendet vereinfachte Quader. Ein vollständiger IFC-Prüflauf, BCF-Übertragung und die Freigabe einer Umplanung stehen aus.
+Der Übungsschnitt verwendet vereinfachte Quader. Unter Fachmodelle arbeitet ein begrenzter IFC4-Prüfkern mit orthogonalen Körpern und lokalem BCF-Dateiaustausch. Eine allgemeine IFC-Prüfung, CDE-Übertragung und Freigabe stehen aus.
 
 Astra verwendet hier lokale Regeln. Vorschläge lassen sich prüfen, übernehmen und zurücknehmen. Ein KI-Dienst ist noch nicht angebunden. Der [Produktentwurf](docs/Produkt.md) beschreibt den geplanten Ausbau.
 
@@ -57,7 +59,7 @@ cargo run --locked -- --grat
 
 **Nächster konkreter Schritt**
 
-Die Lagebezüge zweier echter Modellrevisionen prüfen und stabile Konfliktkennungen bilden. Dieselbe Kreuzung bei erneuter Lieferung wiederfinden und gegen den Sollabstand prüfen.
+Den Ablauf mit zwei echten Lieferungen und einem unabhängigen BCF-Programm abnehmen. PLAN-Registrierung, Snapshot-Identität und Rechte mit der Gesamtkoordination abstimmen.
 
 Die [Entwicklungsanleitung](docs/Entwicklung.md) beschreibt die Codebereiche, den optionalen Windows-Build und die Testdaten. [Design.html](docs/Design.html) nach dem Klonen direkt im Browser öffnen. Die Galerie enthält den laufenden Arbeitsplatz und 2 Entwurfsansichten. Die Anzeige auf GitHub funktioniert über [Design.md](docs/Design.md).
 

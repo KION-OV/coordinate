@@ -1,0 +1,94 @@
+use super::*;
+#[test]
+fn lieferung_und_nachpruefung() {
+    let p = Plan::beispiel();
+    let mut s = Stand::default();
+    s.demo(&p, 3).unwrap();
+    for m in &mut s.models {
+        m.confirmed = true
+    }
+    assert!(s.run_checks(&p).is_err());
+    s.models[2].suggest(s.target);
+    assert_eq!(s.models[2].shift[2], -3200.);
+    assert!(s.run_checks(&p).is_err());
+    s.models[2].confirmed = true;
+    s.run_checks(&p).unwrap();
+    assert_eq!(s.issues.len(), 7);
+    let ids: HashSet<_> = s
+        .issues
+        .iter()
+        .flat_map(|q| q.hits.iter().map(|h| &h.key))
+        .collect();
+    assert_eq!(ids.len(), 12);
+    let q = &s.issues[0];
+    assert_eq!(q.hits.len(), 3);
+    assert_eq!(q.hits[0].gap, -80.);
+    let guid = q.guid.clone();
+    s.propose();
+    let v = s.exchange(&p).unwrap();
+    assert_eq!(v["result"]["undoRef"], "coordinate-test-01");
+    s.request.as_mut().unwrap()["revisionId"] = json!("P28");
+    assert!(s.exchange(&p).is_err());
+    s.split(1);
+    assert_eq!(s.issues.len(), 8);
+    s.run_checks(&p).unwrap();
+    assert_eq!(s.issues.len(), 8);
+    for mode in [0, 1, 2, 0] {
+        s.demo(&p, mode).unwrap();
+        for m in &mut s.models {
+            m.confirmed = true
+        }
+        s.run_checks(&p).unwrap();
+        assert_eq!(s.issues[0].guid, guid);
+        let q = &s.issues[0];
+        match mode {
+            1 => assert!(q.status.starts_with("Abschluss prüfen · 50")),
+            2 => assert_eq!(q.status, "Nicht prüfbar"),
+            _ => assert!(q.active()),
+        }
+    }
+}
+#[test]
+fn bcf_antwort() {
+    let p = Plan::beispiel();
+    let mut s = Stand::default();
+    s.demo(&p, 0).unwrap();
+    for m in &mut s.models {
+        m.confirmed = true
+    }
+    s.run_checks(&p).unwrap();
+    s.propose();
+    let q = &mut s.issues[0];
+    let b = bcf::export(q, &q.hits[0], "A & B").unwrap();
+    if let Some(path) = std::env::var_os("COORDINATE_PROBE") {
+        fresh(Path::new(&path), &b).unwrap()
+    }
+    assert_eq!(bcf::feedback(&b, q).unwrap(), 0);
+    let mut answer = q.clone();
+    answer.note = "Rückfrage & Antwort".into();
+    let b = bcf::export(&answer, &answer.hits[0], "Test").unwrap();
+    assert_eq!(bcf::feedback(&b, q).unwrap(), 1);
+    assert_eq!(bcf::feedback(&b, q).unwrap(), 0);
+}
+#[test]
+fn ifc_platzierung() {
+    let s="ISO-10303-21;HEADER;FILE_SCHEMA(('IFC4'));ENDSEC;DATA;
+ #1=IFCPROJECT('A',$,$,$,$,$,$,(#6),#2);
+ #2=IFCUNITASSIGNMENT((#3));#3=IFCSIUNIT(*,.LENGTHUNIT.,$,.METRE.);
+ #4=IFCCARTESIANPOINT((0.,0.,0.));#5=IFCAXIS2PLACEMENT3D(#4,$,$);
+ #6=IFCGEOMETRICREPRESENTATIONCONTEXT($,'Model',3,1.E-5,#5,$);
+ #7=IFCCARTESIANPOINT((1.,0.,3.2));#8=IFCAXIS2PLACEMENT3D(#7,$,$);
+ #9=IFCLOCALPLACEMENT($,#8);#10=IFCLOCALPLACEMENT(#9,#8);
+ #11=IFCBEAM('1234567890123456789012',$,$,$,$,#10,#12,$,$);
+ #12=IFCPRODUCTDEFINITIONSHAPE($,$,(#13));
+ #13=IFCSHAPEREPRESENTATION(#6,'Body','SweptSolid',(#14));
+ #14=IFCEXTRUDEDAREASOLID(#15,#5,#16,1.);
+ #15=IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.2,0.5);#16=IFCDIRECTION((0.,0.,1.));ENDSEC;END-ISO-10303-21;";
+    let (_, refs, b, ..) = ifc::read(s, &["#9".into(), "#10".into()]).unwrap();
+    assert_eq!(refs[1], [2000., 0., 6400.]);
+    assert_eq!(b[0].lo, [1900., -250., 6400.]);
+    let mut c = b[0].clone();
+    c.lo[2] = b[0].hi[2];
+    c.hi[2] += 100.;
+    assert_eq!(measure(&c, &b[0]).1, 0.);
+}
