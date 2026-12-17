@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 pub(super) struct Entry {
     slot: String,
     kind: String,
-    token: String,
+    pub(super) token: String,
 }
 #[derive(Deserialize)]
 pub(super) struct Floor {

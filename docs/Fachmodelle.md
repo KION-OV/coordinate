@@ -100,4 +100,18 @@ Der Türanschlag liegt am ersten Endpunkt. Der Grundriss zeigt den Öffnungsboge
 
 Die Prüfung vergleicht ausschließlich verschiedene Modelle. Anschlüsse innerhalb von PLAN und die eigenen Teilkörper erzeugen keine gegenseitigen Treffer. Pro Tür bleiben Zarge, Blatt und Bewegungsbereich getrennte Vorgänge. Ein manueller Vollkörper ersetzt die entsprechenden abgeleiteten Körper. Die Grundrissansicht zeigt die unveränderte PLAN-Quelle. Lokale Korrekturen sind in der Fachprüfung wirksam.
 
-Die Teilbezeichnung steht im Treffer, im Prüfprotokoll und in der BCF-Beschreibung. Der BCF-Blickpunkt verweist auf das zugehörige PLAN-Objekt. Der IFC-Export beschreibt eine Modellgeometrie. Zusätzliche Aufbauten, Geländer, Beschläge und reale Produktmaße sind damit nicht nachgewiesen.
+Die Teilbezeichnung steht im Treffer, im Prüfprotokoll und in der BCF-Beschreibung. Der BCF-Blickpunkt verweist auf das zugehörige PLAN-Objekt. Der IFC-Export beschreibt eine Modellgeometrie. Beschläge und reale Produktmaße sind damit nicht nachgewiesen.
+
+## Geländer und zusätzliche Aufbauten
+
+Unter **Fachmodelle → IFC-Dateien und PLAN-Geometrie → Geländer und Aufbauten** eine Ergänzung anlegen. Das Bezugsobjekt, eine Bezeichnung und den Maßbeleg mit Lieferstand angeben. Für jede gerade Teilstrecke einen eigenen Eintrag verwenden.
+
+- **Handlauf** oder **Geneigtes Profil** benötigt die Mittelpunkte der beiden Oberkanten als X Y Z in Projektmetern und den rechteckigen Querschnitt als Breite und vertikale Höhe in mm.
+- **Geländer mit Pfosten** ergänzt quadratische Pfosten. Gesamthöhe ab Pfostenfuß, Pfostenbreite und maximalen Achsabstand in mm eingeben. Die Aufteilung erfolgt gleichmäßig entlang der Grundrissstrecke einschließlich beider Enden. Nur für diese Bauweise verwenden.
+- **Aufbau als Quader** benötigt das kleinste und größte XYZ in Projektmetern.
+
+Grundriss und Höhenansicht prüfen, den Bezug bestätigen und die Lieferung erneut einlesen. Die Ergänzung bleibt im lokalen Fachentwurf. Strg+S speichert auch noch offene Eingaben. Beim Wiederöffnen dieselbe PLAN-Datei verwenden. Änderungen und eine neue PLAN-Revision erfordern eine erneute Bestätigung. Entfernen löscht nur die lokale Ergänzung. Der Prüfbericht enthält die Eingaben, der BCF-Befund die Kennung des Originalobjekts und den Maßbeleg.
+
+PLAN liefert bei Podesttreppen der Formen L und U gegebenenfalls ein aktives Geländer mit eigener Kennung. Der Import verwendet die Stufen, das Podest, den geneigten Handlauf und die Pfosten entsprechend der PLAN-IFC-Geometrie. Freie Platten und Dachflächen berücksichtigen Öffnungen, Neigung und First. Kellerwände und zusätzliche Giebel bleiben separat ungeprüft. Bei geraden Treppen ohne Geländerbeleg wird die Lücke im Prüfumfang ausgewiesen. Fehlende Aufbauten nicht als freie Fläche bewerten.
+
+**Prüfbare Klassen einsetzen** zeigt die tatsächlich geladenen Klassen. HANDRAIL bezeichnet Handläufe, RAILING Pfosten, BUILDUP manuelle Profile und Quader, TURNSTAIR die Podesttreppe, FREEPLATE freie Platten und ROOF Dachkörper. Fremde IFC-Modelle behalten ihre IFC-Klassen. Der Sollabstand gilt zwischen den ausgewählten Klassen verschiedener Modelle in beiden Richtungen. Exakt erreichter Sollabstand genügt. Bei 0 mm zählt nur positive Durchdringung geschlossener Körper. Offene Flächen erlauben keinen Volumennachweis.

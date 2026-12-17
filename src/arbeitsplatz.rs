@@ -316,6 +316,29 @@ impl Stand {
             });
         }
         band(ui, "Prüfregeln");
+        ui.collapsing("Prüfbare Klassen einsetzen", |ui| {
+            let kinds = self
+                .models
+                .iter()
+                .flat_map(|m| m.bodies.iter().map(|b| b.kind.as_str()))
+                .collect::<std::collections::BTreeSet<_>>();
+            for (i, s) in self.classes.iter_mut().enumerate() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if i == 0 { "Klasse A" } else { "Klasse B" });
+                    if ui.small_button("Alle").clicked() {
+                        s.clear();
+                        invalidate = true;
+                    }
+                    for k in &kinds {
+                        if ui.selectable_label(s.as_str() == *k, *k).clicked() {
+                            *s = k.to_string();
+                            invalidate = true;
+                        }
+                    }
+                });
+            }
+        });
+
         ui.horizontal_wrapped(|ui| {
             ui.label("Mindestabstand");
             invalidate |= ui
@@ -532,7 +555,15 @@ impl Stand {
                 "Schwenkbereich" => {
                     "Bewegungsprüfung nach PLAN-Grundriss. Keine feste Einbaugeometrie."
                 }
-                "Treppenlauf" => "PLAN-IFC-Geometrie. Zusätzliche Aufbauten und Geländer offen.",
+                "Treppenlauf" | "Podesttreppe" => {
+                    "Treppengeometrie nach PLAN. Zusätzliche Aufbauten siehe Prüfumfang."
+                }
+                "Handlauf" | "Geländer" | "Dachaufbau" | "Freie Platte" => {
+                    "Körper aus PLAN mit Originalkennung."
+                }
+                _ if h.shapes[0].manual_key().is_some() => {
+                    "Manuell belegte Ergänzung. Bezug und Maße im Prüfprotokoll."
+                }
                 _ => "PLAN-IFC-Geometrie. Beschläge und tatsächlicher Blattaufbau offen.",
             });
         }

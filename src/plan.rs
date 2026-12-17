@@ -43,6 +43,7 @@ impl Bauteil {
 #[derive(Clone)]
 pub struct Plan {
     pub bau: Bau,
+    pub volumes: crate::koord::volumen::Volumes,
     pub source_path: Option<std::path::PathBuf>,
     pub snapshot: Option<(String, String, String)>,
     pub name: String,
@@ -60,6 +61,8 @@ struct Header {
 }
 #[derive(Deserialize)]
 struct Book {
+    #[serde(default)]
+    volumes: crate::koord::volumen::Volumes,
     meta: Meta,
     #[serde(default)]
     house: Option<Haus>,
@@ -174,6 +177,7 @@ impl Plan {
         }
         Self {
             bau: Default::default(),
+            volumes: Default::default(),
             source_path: None,
             snapshot: Some((
                 d["base"]["modelId"].as_str().unwrap().into(),
@@ -231,6 +235,12 @@ impl Plan {
                 }
             }
         }
+        h.book.volumes.identities(
+            h.other
+                .iter()
+                .map(|e| e.token.as_str())
+                .chain(bild.rows.keys().map(String::as_str)),
+        )?;
         let mut bau = Bau::read(&h, &bild)?;
         let mut teile = Vec::with_capacity(bild.rows.len());
         for (token, row) in &bild.rows {
@@ -300,6 +310,7 @@ impl Plan {
         let meta = h.book.meta;
         Ok(Self {
             bau,
+            volumes: h.book.volumes,
             source_path: Some(path.to_owned()),
             snapshot: meta
                 .model_id

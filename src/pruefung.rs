@@ -35,6 +35,20 @@ impl Stand {
         if !self.ready() {
             return Err("Bezugspunkte und Bestätigung fehlen.".into());
         }
+        if self.rule > 10000 {
+            return Err("Mindestabstand muss zwischen 0 und 10 000 mm liegen.".into());
+        }
+        for class in &self.classes {
+            if !class.trim().is_empty()
+                && !self.models.iter().any(|m| {
+                    m.bodies
+                        .iter()
+                        .any(|b| b.kind.eq_ignore_ascii_case(class.trim()))
+                })
+            {
+                return Err(format!("Klasse {class} hat im aktuellen Stand keine prüfbare Geometrie. Prüfsatz oder Lieferung prüfen."));
+            }
+        }
         let sig = self.signature();
         let mut hits = vec![];
         let tracked: HashSet<_> = self
@@ -49,7 +63,15 @@ impl Stand {
         let counts = |h: &Hit| {
             std::array::from_fn(|i| {
                 coverage
-                    .get(&(h.models[i].clone(), h.pair[i].clone()))
+                    .get(&(
+                        h.models[i].clone(),
+                        h.pair[i].clone(),
+                        if h.models[i] == "PLAN" {
+                            h.shapes[i].category()
+                        } else {
+                            String::new()
+                        },
+                    ))
                     .copied()
                     .unwrap_or(0)
             })
@@ -99,11 +121,7 @@ impl Stand {
                                     .entry((
                                         models.clone(),
                                         pair,
-                                        if i == 0 {
-                                            a.kind.clone()
-                                        } else {
-                                            String::new()
-                                        },
+                                        if i == 0 { a.category() } else { String::new() },
                                     ))
                                     .or_insert(f64::INFINITY);
                                 *v = v.min(gap);
@@ -162,9 +180,11 @@ impl Stand {
                 groups.push(vec![h])
             }
         }
-        let mut plan_z = BTreeMap::<&str, [f64; 2]>::new();
+        let mut plan_z = BTreeMap::<(&str, String), [f64; 2]>::new();
         for b in self.models[0].bodies.iter() {
-            let z = plan_z.entry(&b.id).or_insert([b.lo[2], b.hi[2]]);
+            let z = plan_z
+                .entry((&b.id, b.category()))
+                .or_insert([b.lo[2], b.hi[2]]);
             z[0] = z[0].min(b.lo[2]);
             z[1] = z[1].max(b.hi[2]);
         }
@@ -250,7 +270,7 @@ impl Stand {
                     h.models.clone(),
                     h.pair.clone(),
                     if h.models[0] == "PLAN" {
-                        h.shapes[0].kind.clone()
+                        h.shapes[0].category()
                     } else {
                         String::new()
                     },
@@ -280,7 +300,7 @@ impl Stand {
             }
             let h = &q.hits[0];
             if h.models[0] == "PLAN" {
-                if let Some(&next) = plan_z.get(h.pair[0].as_str()) {
+                if let Some(&next) = plan_z.get(&(h.pair[0].as_str(), h.shapes[0].category())) {
                     if let Some(old) = q
                         .plan_z
                         .filter(|old| old.iter().zip(next).any(|(a, b)| (a - b).abs() > 1e-5))
@@ -395,6 +415,6 @@ impl Stand {
     pub(super) fn report(&self, p: &Plan) -> Value {
         let models=self.models.iter().map(|m|json!({"model":m.name,"sourceProject":m.source,"revision":m.revision,"hash":m.hash,"originM":m.origin,"mmPerUnit":m.factor,"pointsMm":m.refs,"shiftMm":m.shift,"turnDeg":m.turn as f64*90.+m.angle,"confirmed":m.confirmed,"bodies":m.bodies.len(),"skipped":m.skipped})).collect::<Vec<_>>();
         let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"planZmm":q.plan_z,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"part":h.shapes[0].part,"role":h.role(),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
-        json!({"format":"coordinate.report/1","fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
+        json!({"format":"coordinate.report/1","supplements":self.form.extras,"fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
     }
 }

@@ -289,6 +289,11 @@ pub fn read(
                         | "IFCPLATE"
                         | "IFCMEMBER"
                         | "IFCWINDOW"
+                        | "IFCRAILING"
+                        | "IFCSTAIRFLIGHT"
+                        | "IFCSTAIR"
+                        | "IFCCOVERING"
+                        | "IFCROOF"
                         | "IFCDOOR"
                 )
             {

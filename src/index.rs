@@ -94,11 +94,21 @@ impl Index {
 }
 // Bauteile können aus vielen getrennten Teilen bestehen. Für die Nachprüfung
 // zählen auch entfallene Teilkörper desselben Bauteilpaars.
-pub(super) fn coverage(models: &[Model]) -> BTreeMap<(String, String), usize> {
+pub(super) fn coverage(models: &[Model]) -> BTreeMap<(String, String, String), usize> {
     let mut count = BTreeMap::new();
     for m in models {
         for b in m.bodies.iter() {
-            *count.entry((m.name.clone(), b.id.clone())).or_default() += 1
+            *count
+                .entry((
+                    m.name.clone(),
+                    b.id.clone(),
+                    if m.name == "PLAN" {
+                        b.category()
+                    } else {
+                        String::new()
+                    },
+                ))
+                .or_default() += 1
         }
     }
     count
@@ -107,6 +117,9 @@ pub(super) fn partial(models: &[Model]) -> BTreeSet<(String, String)> {
     let mut ids = BTreeSet::new();
     for m in models {
         for name in &m.skipped {
+            if name.starts_with("Prüfumfang · ") {
+                continue;
+            }
             for id in name.split_whitespace() {
                 ids.insert((m.name.clone(), id.into()));
             }

@@ -13,8 +13,10 @@ pub(super) struct Form {
     levels: BTreeMap<usize, String>,
     openings: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) extras: Vec<ergaenzung::Extra>,
 }
-fn numbers<const N: usize>(s: &str) -> R<[f64; N]> {
+pub(super) fn numbers<const N: usize>(s: &str) -> R<[f64; N]> {
     let values = s
         .split_whitespace()
         .map(|x| {
@@ -102,6 +104,8 @@ impl Form {
             }
             model.bodies.push(body);
         }
+        p.volumes.add(p, self, &mut model)?;
+        ergaenzung::add(p, &self.extras, &mut model)?;
         let mut hosted = BTreeMap::<_, Vec<_>>::new();
         for o in &p.teile {
             if let Some(token) = &o.bezug {
@@ -436,7 +440,7 @@ impl Stand {
  });
  }
  ui.collapsing("Geschosse, Öffnungen und Bauteile ergänzen",|ui|{
- ui.label("Treppen, Zargen und geschlossenes Türblatt folgen dem PLAN-IFC-Modell. DOORSWING prüft den CAD-Schwenkbereich getrennt. Zusätzliche Aufbauten, Beschläge und Geländer sind offen.");
+ ui.label("Treppen, Zargen und geschlossenes Türblatt folgen dem PLAN-IFC-Modell. DOORSWING prüft den CAD-Schwenkbereich getrennt. Weitere Geometrie unter Geländer und Aufbauten ergänzen.");
  ui.label("OK Fertigfußboden in m. Lokale Korrekturen gelten für Wände und Platten. Leeren stellt PLAN wieder her.");
  for (i,name) in p.ebenen.iter().enumerate(){
  let source=p.bau.z.get(i).copied().flatten().map_or_else(||"offen".into(),|z|format!("{z:+.3} m"));
@@ -459,6 +463,7 @@ impl Stand {
  }
  });
  });
+ changed|=ergaenzung::editor(ui,p,&mut self.form.extras);
  apply=ui.button("Lieferung einlesen und abgleichen").clicked();
  });
         if changed {
@@ -484,6 +489,7 @@ impl Stand {
                     && m.revision == n.revision
                     && m.hash == n.hash
                     && m.refs == n.refs
+                    && m.skipped == n.skipped
                     && m.bodies == n.bodies
             });
         if unchanged && self.suspended_run.as_ref() == Some(&self.signature()) {
@@ -522,6 +528,7 @@ impl Stand {
                     || a.revision != b.revision
                     || a.name != b.name
                     || a.refs != b.refs
+                    || a.skipped != b.skipped
                     || a.bodies != b.bodies
             })
         {

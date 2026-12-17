@@ -336,6 +336,9 @@ impl Stand {
             return Ok(());
         }
         if self.run.is_some() && self.models.len() == 3 && !p.bezug.beispiel {
+            ergaenzung::verify(p, &self.form.extras, &self.models[0])?;
+        }
+        if self.run.is_some() && self.models.len() == 3 && !p.bezug.beispiel {
             let parts = self.models[0]
                 .bodies
                 .iter()
@@ -418,7 +421,10 @@ impl Stand {
         let path = v.delivery.as_ref().ok_or(
             "Bitte die Lieferung erneut laden, damit die IFC-Prüfwerte bestätigt werden können.",
         )?;
-        let mut check = Self::default();
+        let mut check = Self {
+            form: self.form.clone(),
+            ..Self::default()
+        };
         check.import(p, path)?;
         if check.request != self.request
             || check.target != self.target
@@ -444,7 +450,7 @@ impl Stand {
             return Err("Lieferung gehört zu einem anderen PLAN-Stand.".into());
         }
         let target = d.target_m.map(|a| a.map(|v| v * 1000.));
-        let mut models = vec![lieferung::Form::default().plan(p, target, &d.wall_base_m)?];
+        let mut models = vec![self.form.plan(p, target, &d.wall_base_m)?];
         for l in d.links {
             if Path::new(&l.file).file_name().and_then(|s| s.to_str()) != Some(&l.file)
                 || !l.file.to_lowercase().ends_with(".ifc")
@@ -648,7 +654,15 @@ impl Hit {
         if self.models[0] != "PLAN" {
             return "";
         }
+        if let Some(key) = self.shapes[0].manual_key() {
+            return key;
+        }
         match self.shapes[0].kind.as_str() {
+            "HANDRAIL" => "Handlauf",
+            "RAILING" => "Geländer",
+            "TURNSTAIR" => "Podesttreppe",
+            "FREEPLATE" => "Freie Platte",
+            "ROOF" => "Dachaufbau",
             "STAIR" => "Treppenlauf",
             "DOORFRAME" => "Türzarge",
             "DOORLEAF" => "Türblatt geschlossen",
@@ -795,9 +809,14 @@ impl Stand {
 pub fn plan_check(p: &Plan) -> R<Value> {
     let m = lieferung::Form::default().plan(p, [[0.; 3]; 2], &BTreeMap::new())?;
     Ok(
-        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
+        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"uncheckedSupplements":m.skipped.iter().filter(|s|s.starts_with("Prüfumfang")).count(),"freeBodies":p.volumes.bodies.len(),"guardParts":m.bodies.iter().filter(|b|matches!(b.kind.as_str(),"HANDRAIL"|"RAILING")).count(),"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
     )
 }
 
 #[path = "ausbau.rs"]
 mod ausbau;
+
+#[path = "ergaenzung.rs"]
+mod ergaenzung;
+#[path = "volumen.rs"]
+pub(crate) mod volumen;
