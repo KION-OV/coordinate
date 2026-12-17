@@ -415,6 +415,6 @@ impl Stand {
     pub(super) fn report(&self, p: &Plan) -> Value {
         let models=self.models.iter().map(|m|json!({"model":m.name,"sourceProject":m.source,"revision":m.revision,"hash":m.hash,"originM":m.origin,"mmPerUnit":m.factor,"pointsMm":m.refs,"shiftMm":m.shift,"turnDeg":m.turn as f64*90.+m.angle,"confirmed":m.confirmed,"bodies":m.bodies.len(),"skipped":m.skipped})).collect::<Vec<_>>();
         let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"planZmm":q.plan_z,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"part":h.shapes[0].part,"role":h.role(),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
-        json!({"format":"coordinate.report/1","supplements":self.form.extras,"fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
+        json!({"format":"coordinate.report/1","supplements":self.form.extras,"volumeInventory":self.models.first().map(|m|p.volumes.inventory(m)),"fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
     }
 }

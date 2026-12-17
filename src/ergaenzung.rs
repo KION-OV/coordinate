@@ -36,6 +36,9 @@ pub(super) struct Extra {
 }
 impl Body {
     pub(super) fn manual_key(&self) -> Option<&str> {
+        if !matches!(self.kind.as_str(), "HANDRAIL" | "RAILING" | "BUILDUP") {
+            return None;
+        }
         self.part
             .strip_prefix("Ergänzung ")?
             .split_once(" · ")
@@ -64,6 +67,12 @@ fn hosts(p: &Plan) -> BTreeMap<&str, String> {
     }
     for x in &p.volumes.bodies {
         list.insert(x.id.as_str(), x.label.clone());
+    }
+    for f in &p.volumes.footings.items {
+        list.insert(f.id.as_str(), format!("Fundament · {}", f.label));
+    }
+    for item in &p.volumes.furniture {
+        list.insert(item.id.as_str(), "Möbel · Detail offen".into());
     }
     for t in &p.volumes.turns {
         list.insert(t.id.as_str(), "Podesttreppe".into());
@@ -203,7 +212,7 @@ pub(super) fn add(p: &Plan, extras: &[Extra], m: &mut Model) -> R<()> {
     }
     Ok(())
 }
-fn preview(ui: &mut Ui, parts: &[Body], axis: usize) {
+pub(super) fn preview(ui: &mut Ui, parts: &[Body], axis: usize) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().max(80.), 130.), Sense::hover());
     let pen = ui.painter_at(r);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);

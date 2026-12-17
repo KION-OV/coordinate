@@ -1,5 +1,9 @@
 //! Freie PLAN-Platten, First und Podesttreppen. Koordinaten in Metern.
 use super::*;
+#[path = "abschluss.rs"]
+mod abschluss;
+#[path = "fundament.rs"]
+mod fundament;
 use crate::plan::Pt;
 use lieferung::Form;
 #[derive(Clone, Default, Deserialize)]
@@ -8,6 +12,16 @@ pub(crate) struct Volumes {
     pub bodies: Vec<Free>,
     #[serde(default)]
     pub turns: Vec<Turn>,
+    #[serde(default)]
+    pub footings: fundament::Set,
+    #[serde(default)]
+    pub furniture: Vec<Piece>,
+    #[serde(flatten)]
+    additional: BTreeMap<String, Value>,
+}
+#[derive(Clone, Deserialize)]
+pub(crate) struct Piece {
+    pub id: String,
 }
 #[derive(Clone, Deserialize)]
 pub(crate) struct Free {
@@ -15,8 +29,11 @@ pub(crate) struct Free {
     pub label: String,
     kind: String,
     level: Option<String>,
-    z: f64,
-    depth: f64,
+    z: Option<f64>,
+    depth: Option<f64>,
+    wall: Option<f64>,
+    clear: Option<f64>,
+    #[serde(default)]
     ring: Vec<Pt>,
     #[serde(default)]
     cuts: Vec<Cut>,
@@ -64,6 +81,8 @@ impl Volumes {
             .iter()
             .flat_map(|b| std::iter::once(&b.id).chain(b.cuts.iter().map(|c| &c.id)))
             .chain(self.turns.iter().flat_map(|t| [&t.id, &t.guard.id]))
+            .chain(self.footings.items.iter().map(|f| &f.id))
+            .chain(self.furniture.iter().map(|f| &f.id))
         {
             if id.trim().is_empty() || !keys.insert(id.clone()) {
                 return Err(format!("Doppelte oder fehlende PLAN-Kennung · {id}"));
@@ -73,7 +92,64 @@ impl Volumes {
     }
     pub(super) fn add(&self, p: &Plan, form: &Form, m: &mut Model) -> R<()> {
         let mut levels = BTreeMap::new();
+        if self.bodies.iter().filter(|b| b.gable.is_some()).count() > 1 {
+            return Err("Mehrere Dachabschlüsse an derselben Dachplatte".into());
+        }
+        for item in &self.furniture {
+            m.skipped.push(format!(
+                "{} · Möbeldetail ohne ausgewertete Teilgeometrie, ungeprüft",
+                item.id
+            ));
+        }
+        for (kind, value) in &self.additional {
+            if kind == "fit" {
+                for (field, title) in [
+                    ("attic", "Dachausbau"),
+                    ("landing", "Podestfläche"),
+                    ("layers", "Ausbauschichten"),
+                ] {
+                    if !value[field].is_null() {
+                        m.skipped.push(format!("Prüfumfang · {title} ohne selbstständigen Objektbezug, nicht separat geprüft"))
+                    }
+                }
+            } else if !value.is_null() && value != &json!([]) && value != &json!({}) {
+                m.skipped.push(format!(
+                    "PLAN · {kind} · zusätzliche Geometrie nicht ausgewertet"
+                ))
+            }
+        }
         for b in &self.bodies {
+            if b.kind == "basement" && (b.level.is_some() || b.z.is_some_and(|z| z >= 0.)) {
+                return Err(format!(
+                    "{} · Freier Keller benötigt negative Projektkote ohne Geschossbezug",
+                    b.id
+                ));
+            }
+            if b.gable.is_some()
+                && (b.kind != "roof"
+                    || b.level.is_none()
+                    || b.level.as_ref() != p.bau.storeys.last().and_then(|v| v.as_ref()))
+            {
+                return Err(format!(
+                    "{} · Giebel muss zum Satteldach am obersten Geschoss gehören",
+                    b.id
+                ));
+            }
+            let Some(offset) = b.z else {
+                m.skipped
+                    .push(format!("{} · Höhenkote fehlt, ungeprüft", b.id));
+                continue;
+            };
+            if b.depth.is_none()
+                || b.ring.len() < 3
+                || b.kind == "roof" && (b.ridge.is_none() || b.angle.is_none() || b.pitch.is_none())
+            {
+                m.skipped.push(format!(
+                    "{} · Dicke, Umriss oder Dachparameter unvollständig, ungeprüft",
+                    b.id
+                ));
+                continue;
+            }
             let z = if let Some(token) = &b.level {
                 let i = p
                     .bau
@@ -85,25 +161,58 @@ impl Volumes {
                     m.skipped.push(format!("{} · Höhe offen", b.id));
                     continue;
                 };
-                base + b.z
+                base + offset
             } else {
-                b.z
+                offset
             };
             if !matches!(b.kind.as_str(), "slab" | "basement" | "roof") {
                 m.skipped.push(format!("{} · Baukörperart unbekannt", b.id));
                 continue;
             }
+            if b.kind == "roof"
+                && (!b.pitch.is_some_and(|v| (1.0..=80.).contains(&v))
+                    || !b.angle.is_some_and(|v| (0.0..=180.).contains(&v))
+                    || !b.ridge.is_some_and(|v| (0.0..=0.95).contains(&v)))
+            {
+                return Err(format!("{} · Ungültige Dachparameter", b.id));
+            }
             if b.kind != "roof" {
                 levels.insert(b.id.as_str(), z);
             }
-            if b.kind == "basement" || b.gable.is_some() {
-                m.skipped.push(format!(
-                    "{} · zusätzliche Kellerwände oder Giebel ungeprüft",
-                    b.id
-                ))
-            }
+            let detail = |e: String| format!("{} · {} · {e}", b.id, b.label);
+            abschluss::validate_outline(b).map_err(detail)?;
             m.bodies.push(b.solid(z)?);
+            if b.kind == "basement" {
+                match (b.wall, b.clear) {
+                    (Some(w), Some(h)) => m
+                        .bodies
+                        .push(abschluss::basement(b, z, w, h).map_err(detail)?),
+                    _ => m.skipped.push(detail(
+                        "Kellerwand ungeprüft, Wandstärke oder lichte Höhe fehlt".into(),
+                    )),
+                }
+            }
+            if let Some(t) = b.gable {
+                if let Some(plate) = p.bau.layers.iter().find(|l| l.roof) {
+                    let base = form.elevation(p, plate.level)?.ok_or("Dachbezug fehlt")?;
+                    m.bodies.push(
+                        abschluss::gable(
+                            b,
+                            z,
+                            t,
+                            &plate.rings[0],
+                            base + plate.bottom,
+                            base + plate.top,
+                        )
+                        .map_err(detail)?,
+                    )
+                } else {
+                    m.skipped
+                        .push(detail("Giebel ungeprüft, oberste Dachplatte fehlt".into()))
+                }
+            }
         }
+        self.footings.add(p, form, m)?;
         let mut used = HashSet::new();
         for t in &self.turns {
             let host = self
@@ -137,7 +246,8 @@ impl Free {
     fn solid(&self, z: f64) -> R<Body> {
         let error = || format!("{} · Profil, First oder Öffnung ungültig", self.id);
         let roof = self.kind == "roof";
-        if self.ring.len() < 3 || self.depth <= 0. {
+        let thickness = self.depth.ok_or_else(error)?;
+        if self.ring.len() < 3 || !(0.02..=3.).contains(&thickness) {
             return Err(error());
         }
         let (angle, pitch, ridge) = if roof {
@@ -165,7 +275,7 @@ impl Free {
         let center = lo + (hi - lo) * ridge;
         let slope = pitch.to_radians().tan();
         let peak = z + slope * (center - lo).max(hi - center);
-        let depth = self.depth / pitch.to_radians().cos();
+        let depth = thickness / pitch.to_radians().cos();
         let mut rings = vec![self.ring.clone()];
         for cut in &self.cuts {
             let (a, b) = (cut.lo, cut.hi);
@@ -256,10 +366,21 @@ impl Free {
         }
         let mut body = crate::geometrie::body(
             self.id.clone(),
-            if roof { "ROOF" } else { "FREEPLATE" }.into(),
+            if roof {
+                "ROOF"
+            } else if self.kind == "basement" {
+                "BASEMENTSLAB"
+            } else {
+                "FREEPLATE"
+            }
+            .into(),
             faces,
         );
-        body.part = self.label.clone();
+        body.part = if self.kind == "basement" {
+            format!("Kellerplatte · {}", self.label)
+        } else {
+            self.label.clone()
+        };
         Ok(body)
     }
 }
@@ -510,4 +631,47 @@ fn podesttreppe_mit_gelaender() -> R<()> {
     t.right = false;
     assert!(t.layout(0., 3.24, &cut, &mut model).is_err());
     Ok(())
+}
+impl Volumes {
+    pub(super) fn inventory(&self, m: &Model) -> Vec<Value> {
+        let mut classes = BTreeMap::<&str, std::collections::BTreeSet<&str>>::new();
+        for b in m.bodies.iter().filter(|b| b.manual_key().is_none()) {
+            classes.entry(&b.id).or_default().insert(&b.kind);
+        }
+        let mut notes = BTreeMap::<&str, Vec<&str>>::new();
+        for msg in &m.skipped {
+            for key in msg.split_whitespace() {
+                notes.entry(key).or_default().push(msg)
+            }
+        }
+        let mut rows = Vec::new();
+        let mut add = |id: &str, name: &str, reference: &str, cuts: Vec<&str>| {
+            rows.push(
+                json!({"id":id,"name":name,"reference":reference,"cuts":cuts,
+                "classes":classes.get(id).cloned().unwrap_or_default(),
+                "unchecked":notes.get(id).cloned().unwrap_or_default()}),
+            );
+        };
+        for b in &self.bodies {
+            add(
+                &b.id,
+                &b.label,
+                b.level.as_deref().unwrap_or("Projektnull"),
+                b.cuts.iter().map(|c| c.id.as_str()).collect(),
+            );
+        }
+        for f in &self.footings.items {
+            add(&f.id, &f.label, f.reference(), vec![])
+        }
+        for t in &self.turns {
+            add(&t.id, "Podesttreppe", &t.host, vec![&t.cut]);
+            if t.guard.enabled {
+                add(&t.guard.id, "Geländer", &t.id, vec![])
+            }
+        }
+        for item in &self.furniture {
+            add(&item.id, "Möbel", "Detailgeometrie ungeprüft", vec![])
+        }
+        rows
+    }
 }

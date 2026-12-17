@@ -24,6 +24,7 @@ pub struct Pt {
 #[derive(Debug, Clone)]
 pub struct Bauteil {
     pub token: String,
+    pub local: Option<u32>,
     pub art: String,
     pub geschoss: usize,
     pub a: Pt,
@@ -160,6 +161,7 @@ impl Plan {
                     usize::from(z > 4.)
                 };
                 teile.push(Bauteil {
+                    local: None,
                     token: o["id"].as_str().unwrap().into(),
                     art: art.into(),
                     geschoss,
@@ -282,6 +284,7 @@ impl Plan {
                 }
             }
             teile.push(Bauteil {
+                local: Some(e.id),
                 token: token.clone(),
                 art: typ.into(),
                 geschoss: row.floor as usize,
@@ -297,6 +300,7 @@ impl Plan {
         }
         for (token, s) in &bau.stairs {
             teile.push(Bauteil {
+                local: None,
                 token: token.clone(),
                 art: "Treppenlauf".into(),
                 geschoss: s.lower,

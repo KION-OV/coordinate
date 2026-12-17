@@ -76,6 +76,7 @@ pub struct Bau {
 }
 #[derive(Clone)]
 pub struct Layer {
+    pub roof: bool,
     pub id: String,
     pub level: usize,
     pub kind: &'static str,
@@ -206,6 +207,7 @@ impl Bau {
                 }
                 if let Some(id) = get(key.clone(), kind)? {
                     out.layers.push(Layer {
+                        roof,
                         id,
                         level,
                         kind,

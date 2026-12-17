@@ -661,6 +661,10 @@ impl Hit {
             "HANDRAIL" => "Handlauf",
             "RAILING" => "Geländer",
             "TURNSTAIR" => "Podesttreppe",
+            "GABLE" => "Giebel und Dachrand",
+            "BASEMENTSLAB" => "Kellerplatte",
+            "BASEMENTWALL" => "Kellerwand",
+            "FOOTING" => "Fundament",
             "FREEPLATE" => "Freie Platte",
             "ROOF" => "Dachaufbau",
             "STAIR" => "Treppenlauf",
@@ -809,7 +813,7 @@ impl Stand {
 pub fn plan_check(p: &Plan) -> R<Value> {
     let m = lieferung::Form::default().plan(p, [[0.; 3]; 2], &BTreeMap::new())?;
     Ok(
-        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"uncheckedSupplements":m.skipped.iter().filter(|s|s.starts_with("Prüfumfang")).count(),"freeBodies":p.volumes.bodies.len(),"guardParts":m.bodies.iter().filter(|b|matches!(b.kind.as_str(),"HANDRAIL"|"RAILING")).count(),"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
+        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"uncheckedSupplements":m.skipped.iter().filter(|s|s.starts_with("Prüfumfang")).count(),"freeBodies":p.volumes.bodies.len(),"volumeInventory":p.volumes.inventory(&m),"guardParts":m.bodies.iter().filter(|b|matches!(b.kind.as_str(),"HANDRAIL"|"RAILING")).count(),"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
     )
 }
 
