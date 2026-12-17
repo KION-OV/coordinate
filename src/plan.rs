@@ -1,6 +1,9 @@
 //! Eingaben kommen entweder aus dem mitgelieferten Teststand oder aus genau einer .kplan.
 //! Das Original wird nie als Fachentwurf verwendet oder verändert.
 use crate::kplan;
+#[path = "planbau.rs"]
+mod bau;
+use bau::*;
 use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
@@ -39,6 +42,7 @@ impl Bauteil {
 }
 #[derive(Clone)]
 pub struct Plan {
+    pub bau: Bau,
     pub source_path: Option<std::path::PathBuf>,
     pub snapshot: Option<(String, String, String)>,
     pub name: String,
@@ -49,6 +53,8 @@ pub struct Plan {
 }
 #[derive(Deserialize)]
 struct Header {
+    #[serde(default)]
+    other: Vec<Entry>,
     book: Book,
     levels: Vec<Vec<u32>>,
 }
@@ -70,6 +76,11 @@ struct Meta {
 }
 #[derive(Deserialize)]
 struct Haus {
+    #[serde(default)]
+    levels: Vec<Floor>,
+    roof: Option<Plate>,
+    #[serde(default)]
+    stairs: Vec<Stair>,
     active: usize,
     #[serde(default)]
     datum: Datum,
@@ -77,12 +88,16 @@ struct Haus {
 #[derive(Deserialize, Default)]
 struct Datum {
     #[serde(default)]
+    offset: f64,
+    #[serde(default)]
     ground: usize,
     #[serde(default)]
     names: std::collections::BTreeMap<usize, String>,
 }
 #[derive(Deserialize)]
 struct Teil {
+    #[serde(default)]
+    parameters: serde_json::Value,
     item: Element,
 }
 #[derive(Deserialize)]
@@ -94,6 +109,7 @@ struct Element {
     thick: f64,
     height: f64,
     host: u32,
+    sill: Option<f64>,
 }
 fn art(klasse: &str) -> (&str, &str) {
     match klasse {
@@ -155,6 +171,7 @@ impl Plan {
             }
         }
         Self {
+            bau: Default::default(),
             source_path: None,
             snapshot: Some((
                 d["base"]["modelId"].as_str().unwrap().into(),
@@ -181,11 +198,13 @@ impl Plan {
         if !(1..=512).contains(&n) || h.book.meta.uid.trim().is_empty() {
             return Err("Projekt- oder Geschosskennung fehlt.".into());
         }
+        let default_datum = Datum::default();
         let (aktiv, datum) = h
             .book
             .house
-            .map(|b| (b.active, b.datum))
-            .unwrap_or_default();
+            .as_ref()
+            .map(|b| (b.active, &b.datum))
+            .unwrap_or((0, &default_datum));
         if aktiv >= n || datum.ground >= n {
             return Err("Unbekanntes aktives Geschoss.".into());
         }
@@ -210,14 +229,15 @@ impl Plan {
                 }
             }
         }
+        let mut bau = Bau::read(&h, &bild)?;
         let mut teile = Vec::with_capacity(bild.rows.len());
         for (token, row) in &bild.rows {
             if stop.load(Ordering::Relaxed) {
                 return Err("Öffnen abgebrochen.".into());
             }
-            let e = serde_json::from_slice::<Teil>(&row.payload)
-                .map_err(|err| format!("Objekt {token} ist unlesbar. {err}"))?
-                .item;
+            let object = serde_json::from_slice::<Teil>(&row.payload)
+                .map_err(|err| format!("Objekt {token} ist unlesbar. {err}"))?;
+            let e = object.item;
             let (kind, typ) = art(&row.class);
             if kind.is_empty()
                 || kind != e.kind
@@ -237,6 +257,14 @@ impl Plan {
                     .as_ref()
                     .and_then(|k| bild.rows.get(k))
                     .ok_or_else(|| format!("Wand fehlt für {token}."))?;
+                bau.opening(
+                    token,
+                    &object.parameters,
+                    &e,
+                    row.host.as_deref().unwrap(),
+                    &h.book.meta.uid,
+                    &wall.payload,
+                )?;
                 if wall.floor != row.floor || wall.class != "WALL" || wall.local != e.host {
                     return Err(format!("Widersprüchliche Wand für {token}."));
                 }
@@ -257,6 +285,7 @@ impl Plan {
         }
         let meta = h.book.meta;
         Ok(Self {
+            bau,
             source_path: Some(path.to_owned()),
             snapshot: meta
                 .model_id

@@ -427,14 +427,28 @@ impl Stand {
                         .selectable_label(v.filter == name, format!("{name} · {n}"))
                         .clicked()
                     {
+                        v.matches = None;
                         v.filter = name
                     }
                 }
             }
             if ui.button("Alle").clicked() {
+                v.matches = None;
                 v.filter.clear()
             }
         });
+        if v.matches
+            .as_ref()
+            .is_some_and(|(sig, _)| Some(sig) != self.run.as_ref())
+        {
+            v.matches = None;
+        }
+        if let Some((_, ids)) = &v.matches {
+            ui.label(format!(
+                "Astra-Auswahl · {} Vorgänge · Alle hebt die Auswahl auf",
+                ids.len()
+            ));
+        }
         ui.add(TextEdit::singleline(&mut v.filter).hint_text("Vorgang, Modell oder Bauteil"));
         ScrollArea::vertical()
             .id_salt("issues")
@@ -442,6 +456,12 @@ impl Stand {
             .show(ui, |ui| {
                 for (k, q) in self.issues.iter().enumerate() {
                     let h = &q.hits[0];
+                    if v.matches
+                        .as_ref()
+                        .is_some_and(|(_, ids)| !ids.contains(&q.guid))
+                    {
+                        continue;
+                    }
                     if !format!("{} {} {}", q.title, h.models.join(" × "), h.pair.join(" "))
                         .to_lowercase()
                         .contains(&v.filter.to_lowercase())
@@ -467,6 +487,17 @@ impl Stand {
         };
         let q = &mut item;
         band(ui, &q.title);
+        if let Some([a, b]) = q.plan_z {
+            ui.label(format!("PLAN · Bauteil Z {a:.2} bis {b:.2} mm"));
+        }
+        if let Some(line) = q
+            .log
+            .iter()
+            .rev()
+            .find(|line| line.contains(" · PLAN Z von "))
+        {
+            ui.label(line);
+        }
         ui.label(format!("{} · {}", q.guid, q.state()));
         if !q.active() {
             ui.label("Belege der letzten Konfliktlage");

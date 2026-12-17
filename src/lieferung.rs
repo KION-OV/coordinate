@@ -31,8 +31,84 @@ fn numbers<const N: usize>(s: &str) -> R<[f64; N]> {
 }
 
 impl Form {
-    fn plan(&self, p: &Plan, t: [V; 2]) -> R<Model> {
-        let mut model = plan_model(p, t, BTreeMap::new())?;
+    pub(super) fn elevation(&self, p: &Plan, i: usize) -> R<Option<f64>> {
+        if let Some(value) = self.levels.get(&i).filter(|s| !s.trim().is_empty()) {
+            return Ok(Some(numbers::<1>(value)?[0]));
+        }
+        Ok(p.bau.z.get(i).copied().flatten())
+    }
+
+    pub(super) fn plan(&self, p: &Plan, t: [V; 2], bases: &BTreeMap<String, f64>) -> R<Model> {
+        let mut model = empty_plan(p, t)?;
+        model.skipped.extend(p.bau.missing.iter().cloned());
+        for token in bases.keys() {
+            if !p.index(token).is_some_and(|i| p.teile[i].art == "Wand") {
+                return Err(format!("PLAN-Wand {token} fehlt"));
+            }
+        }
+        for layer in &p.bau.layers {
+            let Some(z) = self.elevation(p, layer.level)? else {
+                model
+                    .skipped
+                    .push(format!("{} · Geschosshöhe offen", layer.id));
+                continue;
+            };
+            let mut coords = Vec::new();
+            let mut holes = Vec::new();
+            let mut faces = Vec::new();
+            let lo = (z + layer.bottom) * 1000.;
+            let hi = (z + layer.top) * 1000.;
+            let invalid = || format!("{} · Plattenumriss oder Treppenöffnung ungültig", layer.id);
+            let mut expected = 0.;
+            for (i, ring) in layer.rings.iter().enumerate() {
+                if i > 0 {
+                    holes.push(coords.len() / 2)
+                }
+                let mut area = 0.;
+                for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                    let (x, y, u, v) = (a.x * 1000., a.y * 1000., b.x * 1000., b.y * 1000.);
+                    coords.extend([x, y]);
+                    area += x * v - y * u;
+                    faces.extend([
+                        [[x, y, lo], [u, v, lo], [u, v, hi]],
+                        [[x, y, lo], [u, v, hi], [x, y, hi]],
+                    ]);
+                }
+                expected += if i == 0 { area.abs() } else { -area.abs() };
+            }
+            let indices = earcutr::earcut(&coords, &holes, 2).map_err(|_| invalid())?;
+            let at = |i: usize, z| [coords[i * 2], coords[i * 2 + 1], z];
+            let mut actual = 0.;
+            for tri in indices.chunks_exact(3) {
+                let [a, b, c] = [tri[0], tri[1], tri[2]];
+                let [x, y, _] = at(a, lo);
+                let [u, v, _] = at(b, lo);
+                let [m, n, _] = at(c, lo);
+                actual += ((x - u) * (n - v) - (y - v) * (m - u)).abs();
+                faces.extend([
+                    [at(a, lo), at(c, lo), at(b, lo)],
+                    [at(a, hi), at(b, hi), at(c, hi)],
+                ]);
+            }
+            if expected <= 0.
+                || (expected - actual).abs() > 1e-7 * expected
+                || !crate::geometrie::closed(&faces)
+            {
+                return Err(invalid());
+            }
+            let body = crate::geometrie::body(layer.id.clone(), layer.kind.into(), faces);
+            if !valid(&body) {
+                return Err(invalid());
+            }
+            model.bodies.push(body);
+        }
+        let mut hosted = BTreeMap::<_, Vec<_>>::new();
+        for o in &p.teile {
+            if let Some(token) = &o.bezug {
+                hosted.entry(token).or_default().push(o)
+            }
+        }
+
         for w in &p.teile {
             if let Some(s) = self
                 .overrides
@@ -70,17 +146,16 @@ impl Form {
                 ));
                 continue;
             }
-            let Some(level) = self
-                .levels
-                .get(&w.geschoss)
-                .filter(|s| !s.trim().is_empty())
+            let Some(z) = bases
+                .get(&w.token)
+                .copied()
+                .or(self.elevation(p, w.geschoss)?)
             else {
                 model
                     .skipped
                     .push(format!("{} · Geschosshöhe offen", w.token));
                 continue;
             };
-            let [z] = numbers(level)?;
             let len = w.laenge();
             if w.dicke <= 0. || w.hoehe <= 0. || len <= 0. {
                 model.skipped.push(format!("{} · Wandmaße offen", w.token));
@@ -88,19 +163,19 @@ impl Form {
             }
             let mut cuts = vec![];
             let mut ok = true;
-            for o in p
-                .teile
-                .iter()
-                .filter(|o| o.bezug.as_ref() == Some(&w.token))
-            {
-                let Some(s) = self.openings.get(&o.token).filter(|s| !s.trim().is_empty()) else {
-                    model
-                        .skipped
-                        .push(format!("{} · Öffnung {} offen", w.token, o.token));
-                    ok = false;
-                    continue;
-                };
-                let [a, b, c, d] = numbers(s).map_err(|e| format!("{} · {e}", o.token))?;
+            for o in hosted.get(&w.token).into_iter().flatten() {
+                let [a, b, c, d] =
+                    if let Some(s) = self.openings.get(&o.token).filter(|s| !s.trim().is_empty()) {
+                        numbers(s).map_err(|e| format!("{} · {e}", o.token))?
+                    } else if let Some(cut) = p.bau.cuts.get(&o.token) {
+                        *cut
+                    } else {
+                        model
+                            .skipped
+                            .push(format!("{} · Öffnung {} offen", w.token, o.token));
+                        ok = false;
+                        continue;
+                    };
                 if a < 0. || b > len || a >= b || c < 0. || d > w.hoehe || c >= d {
                     return Err(format!("{} liegt außerhalb der Wand", o.token));
                 }
@@ -181,7 +256,7 @@ impl Form {
             numbers::<3>(&self.target[1])?,
         ]
         .map(|p| p.map(|x| x * 1000.));
-        let mut models = vec![self.plan(p, target)?];
+        let mut models = vec![self.plan(p, target, &BTreeMap::new())?];
         for (i, s) in self.models.iter().enumerate() {
             if s.name.trim().is_empty()
                 || s.revision.trim().is_empty()
@@ -317,14 +392,21 @@ impl Stand {
  });
  }
  ui.collapsing("Geschosse, Öffnungen und Bauteile ergänzen",|ui|{
- ui.label("Wandunterkante je Geschoss in Metern. Leere Angaben bleiben offen.");
- for (i,name) in p.ebenen.iter().enumerate(){let mut z=self.form.levels.get(&i).cloned().unwrap_or_default();if edit(ui,name,&mut z,"Z in m"){self.form.levels.insert(i,z);changed=true}}
+ ui.label("OK Fertigfußboden in m. Lokale Korrekturen gelten für Wände und Platten. Leeren stellt PLAN wieder her.");
+ for (i,name) in p.ebenen.iter().enumerate(){
+ let source=p.bau.z.get(i).copied().flatten().map_or_else(||"offen".into(),|z|format!("{z:+.3} m"));
+ let token=p.bau.storeys.get(i).and_then(|v|v.as_deref()).unwrap_or("Geschosskennung offen");
+ ui.label(format!("{name} · PLAN {source} · {token}"));
+ for layer in p.bau.layers.iter().filter(|l|l.level==i){ui.small(format!("{} · {} · relativ {:+.3} bis {:+.3} m · {} Aussparungen", layer.kind,layer.id,layer.bottom,layer.top,layer.rings.len()-1));}
+ let mut z=self.form.levels.get(&i).cloned().unwrap_or_default();if ui.push_id(i,|ui|edit(ui,name,&mut z,"Korrektur in m")).inner{self.form.levels.insert(i,z);changed=true}}
  ui.label("Öffnungen in m ab Wandanfang und Wandunterkante. Ein lokaler Vollkörper ersetzt bei Bedarf die Geometrie eines Bauteils.");
  edit(ui,"Filter",&mut v.object,"Kennung oder Art");
  ScrollArea::vertical().id_salt("korrekturen").max_height(240.).show(ui,|ui|{
  for o in p.teile.iter().filter(|o|o.label().to_lowercase().contains(&v.object.to_lowercase())){
  ui.push_id(&o.token,|ui|{
- if let Some(host)=&o.bezug{let mut val=self.form.openings.get(&o.token).cloned().unwrap_or_default();
+ if let Some(host)=&o.bezug{
+ if let Some([a,b,c,d])=p.bau.cuts.get(&o.token){ui.small(format!("PLAN · {a:.3} bis {b:.3} m · Höhe {c:.3} bis {d:.3} m"));}
+ let mut val=self.form.openings.get(&o.token).cloned().unwrap_or_default();
  if edit(ui,&format!("{} in {host}",o.token),&mut val,"von bis unten oben"){self.form.openings.insert(o.token.clone(),val);changed=true}}
  let mut val=self.form.overrides.get(&o.token).cloned().unwrap_or_default();
  if edit(ui,&o.label(),&mut val,"minX Y Z maxX Y Z in m"){self.form.overrides.insert(o.token.clone(),val);changed=true}
@@ -452,4 +534,45 @@ fn eigene_lieferung_speichern() {
     }
     fs::remove_file(file).unwrap();
     fs::remove_dir(dir).unwrap()
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Lokale synthetische PLAN-Datei mit drei Geschossen"]
+fn format_z_und_treppenloch() -> R<()> {
+    let path = std::env::var("COORDINATE_PLAN_TEST").unwrap();
+    let p = Plan::oeffnen(Path::new(&path), &std::sync::atomic::AtomicBool::new(false))?;
+    let form = Form::default();
+    let model = form.plan(&p, [[0.; 3]; 2], &BTreeMap::new())?;
+    assert_eq!(p.bau.layers.len(), 7);
+    assert!(p.bau.missing.is_empty());
+    for (i, want) in [-2.88, 0., 3.33].iter().enumerate() {
+        assert!((p.bau.z[i].unwrap() - want).abs() < 1e-8)
+    }
+    assert!(!p.bau.cuts.is_empty());
+    let layer = p
+        .bau
+        .layers
+        .iter()
+        .find(|l| l.kind == "SLAB" && l.level == 1)
+        .unwrap();
+    let slab = model.bodies.iter().find(|b| b.id == layer.id).unwrap();
+    assert!((slab.lo[2] + 330.).abs() < 1e-6);
+    let hole = &layer.rings[1];
+    let x = (hole[0].x + hole[2].x) * 500.;
+    let y = (hole[0].y + hole[2].y) * 500.;
+    let probe = Body {
+        id: "probe".into(),
+        kind: "TEST".into(),
+        lo: [x - 5., y - 5., -500.],
+        hi: [x + 5., y + 5., 0.],
+        open: false,
+        mesh: Default::default(),
+    };
+    assert!(measure(slab, &probe).1 > 0.);
+    let mut correction = form.clone();
+    correction.levels.insert(1, "0.1".into());
+    let changed = correction.plan(&p, [[0.; 3]; 2], &BTreeMap::new())?;
+    assert!((changed.bodies.iter().find(|b| b.id == layer.id).unwrap().lo[2] + 230.).abs() < 1e-6);
+    Ok(())
 }

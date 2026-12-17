@@ -159,6 +159,8 @@ pub struct Issue {
     rule: Option<(u32, [String; 2])>,
     #[serde(default)]
     counts: [usize; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plan_z: Option<[f64; 2]>,
     pub guid: String,
     pub title: String,
     pub note: String,
@@ -215,6 +217,7 @@ pub struct View {
     path: String,
     pub msg: String,
     filter: String,
+    matches: Option<(String, HashSet<String>)>,
     hit: usize,
 }
 fn load(path: &Path, limit: u64) -> R<Vec<u8>> {
@@ -301,32 +304,7 @@ fn valid(b: &Body) -> bool {
                 && (b.lo[i] < b.hi[i] || b.open && !b.mesh.is_empty() && b.lo[i] == b.hi[i])
         })
 }
-fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model> {
-    let mut bodies = vec![];
-    let mut skipped = vec![];
-    for (token, z) in bases {
-        let w = &p.teile[p.index(&token).ok_or("PLAN-Wand fehlt")?];
-        if w.art != "Wand"
-            || w.dicke <= 0.
-            || w.hoehe <= 0.
-            || w.laenge() == 0.
-            || (w.a.x != w.b.x && w.a.y != w.b.y)
-            || p.teile.iter().any(|b| b.bezug.as_ref() == Some(&token))
-        {
-            skipped.push(token);
-            continue;
-        }
-        let x = if w.a.x == w.b.x { w.dicke / 2. } else { 0. };
-        let y = if w.a.y == w.b.y { w.dicke / 2. } else { 0. };
-        bodies.push(Body {
-            open: false,
-            mesh: Default::default(),
-            id: token,
-            kind: "WAND".into(),
-            lo: [w.a.x.min(w.b.x) - x, w.a.y.min(w.b.y) - y, z].map(|v| v * 1000.),
-            hi: [w.a.x.max(w.b.x) + x, w.a.y.max(w.b.y) + y, z + w.hoehe].map(|v| v * 1000.),
-        })
-    }
+fn empty_plan(p: &Plan, target: [V; 2]) -> R<Model> {
     Ok(Model {
         source: p.bezug.projekt_id.clone(),
         origin: [0.; 3],
@@ -335,8 +313,8 @@ fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model
         hash: p.bezug.digest.clone(),
         factor: 1000.,
         refs: target,
-        bodies: bodies.into(),
-        skipped: skipped.into(),
+        bodies: Default::default(),
+        skipped: Default::default(),
         shift: [0.; 3],
         turn: 0,
         angle: 0.,
@@ -432,7 +410,7 @@ impl Stand {
             return Err("Lieferung gehört zu einem anderen PLAN-Stand.".into());
         }
         let target = d.target_m.map(|a| a.map(|v| v * 1000.));
-        let mut models = vec![plan_model(p, target, d.wall_base_m)?];
+        let mut models = vec![lieferung::Form::default().plan(p, target, &d.wall_base_m)?];
         for l in d.links {
             if Path::new(&l.file).file_name().and_then(|s| s.to_str()) != Some(&l.file)
                 || !l.file.to_lowercase().ends_with(".ifc")
@@ -491,7 +469,7 @@ impl Stand {
             return Err("Nur im Beispiel verfügbar".into());
         }
         let target = [[0.; 3], [6000., 0., 0.]];
-        let mut models = vec![plan_model(p, target, BTreeMap::new())?];
+        let mut models = vec![empty_plan(p, target)?];
         for j in 0..2 {
             let mut bodies = vec![];
             for i in 0..7 {
@@ -754,4 +732,11 @@ impl Stand {
         }
         self.pending = true
     }
+}
+
+pub fn plan_check(p: &Plan) -> R<Value> {
+    let m = lieferung::Form::default().plan(p, [[0.; 3]; 2], &BTreeMap::new())?;
+    Ok(
+        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
+    )
 }

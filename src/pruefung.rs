@@ -154,6 +154,12 @@ impl Stand {
                 groups.push(vec![h])
             }
         }
+        let mut plan_z = BTreeMap::<&str, [f64; 2]>::new();
+        for b in self.models[0].bodies.iter() {
+            let z = plan_z.entry(&b.id).or_insert([b.lo[2], b.hi[2]]);
+            z[0] = z[0].min(b.lo[2]);
+            z[1] = z[1].max(b.hi[2]);
+        }
         let mut used = HashSet::new();
         let mut guids: HashSet<_> = self.issues.iter().map(|q| q.guid.clone()).collect();
 
@@ -244,6 +250,18 @@ impl Stand {
             {
                 q.status = "Ort erneut zuordnen".into()
             }
+            let h = &q.hits[0];
+            if h.models[0] == "PLAN" {
+                if let Some(&next) = plan_z.get(h.pair[0].as_str()) {
+                    if let Some(old) = q
+                        .plan_z
+                        .filter(|old| old.iter().zip(next).any(|(a, b)| (a - b).abs() > 1e-5))
+                    {
+                        q.log.push(format!("{} · {} · PLAN Z von {:.2} bis {:.2} mm auf {:.2} bis {:.2} mm geändert",p.bezug.revision,h.pair[0],old[0],old[1],next[0],next[1]));
+                    }
+                    q.plan_z = Some(next);
+                }
+            }
             let line = format!(
                 "{revisions} · {count} Detailprüfungen · {:?} · Soll {} mm · {} · {sig}",
                 self.classes, self.rule, q.status
@@ -322,7 +340,7 @@ impl Stand {
  "revision":m.revision,"hash":m.hash,"shiftMm":m.shift,"rotationDeg":m.turn as f64*90.+m.angle
  })).collect::<Vec<_>>();
         let hits=q.hits.iter().map(|t|json!({"hitId":t.key,"models":t.models,"objects":t.pair,"pointM":t.point.map(|v|v/1000.),"measurement":t.measurement()})).collect::<Vec<_>>();
-        let payload = json!({"fixtureOnly":p.bezug.beispiel,"selectedHit":h.key,"guid":q.guid,"subject":q.title,"question":q.note,"assignee":q.owner,"comments":q.comments,"hits":hits,"viewpointM":h.point.map(|v|v/1000.),"zoom":q.zoom,"elevation":q.elevation,"run":self.run,"minimumMm":self.rule,"classes":self.classes,"sources":sources});
+        let payload = json!({"fixtureOnly":p.bezug.beispiel,"selectedHit":h.key,"guid":q.guid,"subject":q.title,"question":q.note,"planZmm":q.plan_z,"assignee":q.owner,"comments":q.comments,"hits":hits,"viewpointM":h.point.map(|v|v/1000.),"zoom":q.zoom,"elevation":q.elevation,"run":self.run,"minimumMm":self.rule,"classes":self.classes,"sources":sources});
         let v = json!({"request":r,"result":{"type":"coordination.topicDraft","baseRevision":r["revisionId"],"undoRef":r["operationId"],"automaticApproval":false,"automaticPublication":false,"payload":payload}});
         let v = if p.bezug.beispiel {
             v
@@ -348,7 +366,7 @@ impl Issue {
 impl Stand {
     pub(super) fn report(&self, p: &Plan) -> Value {
         let models=self.models.iter().map(|m|json!({"model":m.name,"sourceProject":m.source,"revision":m.revision,"hash":m.hash,"originM":m.origin,"mmPerUnit":m.factor,"pointsMm":m.refs,"shiftMm":m.shift,"turnDeg":m.turn as f64*90.+m.angle,"confirmed":m.confirmed,"bodies":m.bodies.len(),"skipped":m.skipped})).collect::<Vec<_>>();
-        let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"planZmm":q.plan_z,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
         json!({"format":"coordinate.report/1","fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
     }
 }

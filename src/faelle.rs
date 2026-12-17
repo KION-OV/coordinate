@@ -178,3 +178,40 @@ fn offene_und_getrennte_teile() {
     let list = index.candidates(&bodies[5000], 50.);
     assert!(list.contains(&5000) && list.len() < 30);
 }
+
+#[test]
+fn nachpruefung_plan_z() -> R<()> {
+    let mut p = Plan::beispiel();
+    let mut s = Stand::default();
+    s.demo(&p, 0)?;
+    for m in &mut s.models {
+        m.confirmed = true
+    }
+    let mut wall = s.models[1].bodies[0].clone();
+    wall.kind = "WAND".into();
+    wall.id = "wand-test".into();
+    s.models[0].bodies.push(wall);
+    s.run_checks(&p)?;
+    let id = s
+        .issues
+        .iter()
+        .find(|q| q.hits[0].pair[0] == "wand-test")
+        .unwrap()
+        .guid
+        .clone();
+    p.bezug.revision = "Revision B".into();
+    p.bezug.digest = hash(b"Revision B");
+    let model = &mut s.models[0];
+    model.hash = p.bezug.digest.clone();
+    model.revision = p.bezug.revision.clone();
+    model.bodies[0].lo[2] += 20.;
+    model.bodies[0].hi[2] += 20.;
+    s.run_checks(&p)?;
+    let issue = s.issues.iter().find(|q| q.guid == id).unwrap();
+    assert_eq!(issue.plan_z, Some([2720., 3270.]));
+    assert!(issue
+        .log
+        .iter()
+        .any(|line| line.contains("PLAN Z von 2700.00") && line.contains("2720.00")));
+    Ok(())
+}
