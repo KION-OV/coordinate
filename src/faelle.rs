@@ -112,6 +112,7 @@ pub(super) const IFC:&str="ISO-10303-21;HEADER;FILE_SCHEMA(('IFC4'));ENDSEC;DATA
 #[test]
 fn schräge_körper_und_abstand() {
     let b = Body {
+        part: String::new(),
         open: false,
         id: "test".into(),
         kind: "test".into(),
@@ -148,6 +149,7 @@ fn schräge_körper_und_abstand() {
 fn offene_und_getrennte_teile() {
     use crate::geometrie::{components, faces};
     let a = Body {
+        part: String::new(),
         open: false,
         mesh: Default::default(),
         id: "Teil".into(),

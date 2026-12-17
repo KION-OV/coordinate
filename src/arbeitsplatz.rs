@@ -95,6 +95,14 @@ impl Stand {
             if q.hits.iter().any(|x| x.shapes.iter().any(|b| b.open)) {
                 return format!("{} · Offene Fläche. Bitte {} auf vollständige Geometrie und den Sollabstand von {} mm prüfen. Eine Volumenkollision ist nicht nachgewiesen.",q.title,h.pair.join(" × "),self.rule);
             }
+            if h.role() == "Schwenkbereich" {
+                return format!(
+                    "{} · {}. Bitte die Bewegungsfreiheit der Tür und {} mm Sollabstand prüfen.",
+                    q.title,
+                    h.measurement(),
+                    self.rule
+                );
+            }
             return format!("{} · {} Treffer am selben Bauteilpaar innerhalb von 800 mm. Bitte die Kreuzung {} prüfen und mindestens {} mm Abstand nachweisen.",q.title,q.hits.len(),h.pair.join(" × "),self.rule);
         }
         "Für den geprüften Umfang liegen keine Treffer vor. Auslassungen prüfen.".into()
@@ -518,6 +526,16 @@ impl Stand {
             }
         });
         let h = &q.hits[v.hit];
+        if !h.role().is_empty() {
+            ui.label(format!("{} · {}", h.role(), p.bezug.revision));
+            ui.small(match h.role() {
+                "Schwenkbereich" => {
+                    "Bewegungsprüfung nach PLAN-Grundriss. Keine feste Einbaugeometrie."
+                }
+                "Treppenlauf" => "PLAN-IFC-Geometrie. Zusätzliche Aufbauten und Geländer offen.",
+                _ => "PLAN-IFC-Geometrie. Beschläge und tatsächlicher Blattaufbau offen.",
+            });
+        }
         ui.label(format!(
             "{} · {} · {}",
             h.models.join(" × "),

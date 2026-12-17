@@ -63,6 +63,7 @@ pub fn raster(h: &Hit, zoom: f64, elevation: bool) -> image::RgbImage {
         image::Rgb(match mask[(j * 640 + i) as usize] {
             1 => [34, 56, 80],
             2 => [0, 167, 182],
+            3 if h.role() == "Schwenkbereich" => [213, 139, 23],
             3 if h.gap < 0. => [198, 47, 38],
             3 => [213, 139, 23],
             _ => [244, 247, 250],
@@ -105,7 +106,11 @@ pub fn export(q: &Issue, h: &Hit, source: &str) -> Resultat<Vec<u8>> {
     let xml = format!(
         r#"<Markup><Header><Files>{files}</Files></Header><Topic Guid="{g}" TopicType="Issue" TopicStatus="Open"><Title>{}</Title><CreationDate>{date}</CreationDate><CreationAuthor>KIONOV.coordinate</CreationAuthor>{owner}<Description>{}</Description><Comments><Comment Guid="{cid}"><Date>{date}</Date><Author>KIONOV.coordinate</Author><Comment>{}</Comment><Viewpoint Guid="{vid}"/></Comment>{history}</Comments><Viewpoints><ViewPoint Guid="{vid}"><Viewpoint>viewpoint.bcfv</Viewpoint><Snapshot>snapshot.png</Snapshot></ViewPoint></Viewpoints></Topic></Markup>"#,
         esc(&q.title),
-        esc(source),
+        esc(&format!(
+            "{source} · {} · {}",
+            h.pair.join(" × "),
+            h.measurement()
+        )),
         esc(&q.note)
     );
     let components=h.pair.iter().zip(&h.models).map(|(id,m)|if m!="PLAN"&&id.len()==22{format!(r#"<Component IfcGuid="{}"/>"#,esc(id))}else{format!("<Component><OriginatingSystem>{}</OriginatingSystem><AuthoringToolId>{}</AuthoringToolId></Component>",esc(m),esc(id))}).collect::<String>();

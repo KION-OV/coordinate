@@ -35,6 +35,8 @@ fn is_false(x: &bool) -> bool {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Body {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub part: String,
     #[serde(default, skip_serializing_if = "is_false")]
     pub open: bool,
     #[serde(default, skip_serializing_if = "empty_mesh")]
@@ -114,6 +116,7 @@ impl Model {
                     .collect(),
             );
             body.open = b.open;
+            body.part.clone_from(&b.part);
             return body;
         }
         let (a, c) = (self.at(b.lo), self.at(b.hi));
@@ -332,6 +335,37 @@ impl Stand {
         {
             return Ok(());
         }
+        if self.run.is_some() && self.models.len() == 3 && !p.bezug.beispiel {
+            let parts = self.models[0]
+                .bodies
+                .iter()
+                .map(|b| (&b.id, &b.kind, &b.part))
+                .collect::<HashSet<_>>();
+            for q in self.issues.iter().filter(|q| q.active()) {
+                for h in &q.hits {
+                    let a = &h.shapes[0];
+                    if h.pair[0] != a.id
+                        || h.pair[1] != h.shapes[1].id
+                        || h.models[0] == h.models[1]
+                        || (h.models[0] == "PLAN" && !parts.contains(&(&a.id, &a.kind, &a.part)))
+                    {
+                        return Err(
+                            "Treffer passt nicht zu den Bauteilen. Lieferung erneut prüfen.".into(),
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(m) = self.models.first() {
+            for b in &m.bodies {
+                if (b.kind == "STAIR" && !p.bau.stairs.contains_key(&b.id))
+                    || (matches!(b.kind.as_str(), "DOORLEAF" | "DOORFRAME" | "DOORSWING")
+                        && !p.bau.doors.contains_key(&b.id))
+                {
+                    return Err(format!("{} · PLAN-Zuordnung für {} fehlt", b.id, b.kind));
+                }
+            }
+        }
         if self.models.len() != 3
             || self.models[0].hash != p.bezug.digest
             || self.models[0].name != "PLAN"
@@ -511,6 +545,7 @@ impl Stand {
                         )
                     };
                     bodies.push(Body {
+                        part: String::new(),
                         open: false,
                         mesh: Default::default(),
                         id,
@@ -609,7 +644,30 @@ mod lieferung;
 #[path = "astra.rs"]
 mod astra;
 impl Hit {
+    pub fn role(&self) -> &str {
+        if self.models[0] != "PLAN" {
+            return "";
+        }
+        match self.shapes[0].kind.as_str() {
+            "STAIR" => "Treppenlauf",
+            "DOORFRAME" => "Türzarge",
+            "DOORLEAF" => "Türblatt geschlossen",
+            "DOORSWING" => "Schwenkbereich",
+            _ => "",
+        }
+    }
     pub fn measurement(&self) -> String {
+        let text = self.distance_text();
+        if self.role().is_empty() {
+            return text;
+        }
+        let part = &self.shapes[0].part;
+        if self.role() == "Schwenkbereich" && self.gap < 0. {
+            return format!("{part} · Bewegung behindert");
+        }
+        format!("{part} · {text}")
+    }
+    fn distance_text(&self) -> String {
         if self.shapes.iter().any(|b| b.open) {
             return format!("Flächenabstand {:.3} mm · Volumen offen", self.gap.max(0.));
         }
@@ -737,6 +795,9 @@ impl Stand {
 pub fn plan_check(p: &Plan) -> R<Value> {
     let m = lieferung::Form::default().plan(p, [[0.; 3]; 2], &BTreeMap::new())?;
     Ok(
-        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
+        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
     )
 }
+
+#[path = "ausbau.rs"]
+mod ausbau;

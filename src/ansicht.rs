@@ -53,11 +53,13 @@ impl Ansicht {
             }
         });
         let q = self.suchtext.to_lowercase();
-        let idx = p
+        let mut idx = p
             .teile
             .iter()
             .filter(|v| v.geschoss == p.aktiv)
             .collect::<Vec<_>>();
+        // Öffnungen und Bewegungsbögen bleiben vor der Wand sichtbar.
+        idx.sort_by_key(|v| matches!(v.art.as_str(), "Tür" | "Fenster"));
         let count = idx.len();
         if self.liste {
             ui.add(
@@ -112,6 +114,10 @@ impl Ansicht {
             for v in &idx {
                 extent.extend_with(xy(v.a));
                 extent.extend_with(xy(v.b));
+                if let Some((_, back)) = p.bau.doors.get(&v.token) {
+                    let d = xy(v.b) - xy(v.a);
+                    extent.extend_with(xy(v.a) + vec2(-d.y, d.x) * if *back { -1. } else { 1. });
+                }
             }
             let scale = ((r.width() - 28.) / extent.width().max(1.))
                 .min((r.height() - 28.) / extent.height().max(1.))
@@ -124,6 +130,16 @@ impl Ansicht {
             let mut best = 11.;
             let mut next = None;
             let mut selected = None;
+            for stair in p.bau.stairs.values().filter(|s| s.lower + 1 == p.aktiv) {
+                if let Ok(ring) = stair.hole() {
+                    pen.rect_stroke(
+                        Rect::from_two_pos(at(ring[0]), at(ring[2])),
+                        0,
+                        Stroke::new(1.5_f32, TEAL),
+                        StrokeKind::Inside,
+                    );
+                }
+            }
             for v in &idx {
                 let u = at(v.a);
                 let b = at(v.b);
@@ -136,7 +152,49 @@ impl Ansicht {
                     "Decke" => EDGE,
                     _ => SUB,
                 };
-                if v.art == "Decke" {
+                if let Some(s) = p.bau.stairs.get(&v.token) {
+                    let side = vec2(-delta.y, delta.x).normalized() * scale * s.width as f32 * 0.5;
+                    let stroke = Stroke::new(
+                        1.3_f32,
+                        if wahl.as_ref() == Some(&v.token) {
+                            TEAL
+                        } else {
+                            INK
+                        },
+                    );
+                    for j in 0..s.rises {
+                        let t = u + delta * (j as f32 / (s.rises - 1) as f32);
+                        pen.line_segment([t - side, t + side], stroke);
+                    }
+                    for edge in [side, -side] {
+                        pen.line_segment([u + edge, b + edge], stroke);
+                    }
+                    pen.arrow(u, delta, Stroke::new(1_f32, TEAL));
+                    if pick.is_some_and(|m| Rect::from_two_pos(u - side, b + side).contains(m)) {
+                        next = Some(v.token.clone());
+                        best = 0.;
+                    }
+                } else if let Some((_, back)) = p.bau.doors.get(&v.token) {
+                    let sign = if *back { -1. } else { 1. };
+                    let arc = (0..=32)
+                        .map(|i| {
+                            let (s, c) = (std::f32::consts::FRAC_PI_2 * i as f32 / 32.).sin_cos();
+                            u + delta * c + vec2(-delta.y, delta.x) * s * sign
+                        })
+                        .collect::<Vec<_>>();
+                    let tip = arc[32];
+                    pen.line_segment([u, b], Stroke::new(width, ui.visuals().panel_fill));
+                    pen.line_segment([u, tip], Stroke::new(2_f32, TEAL));
+                    pen.add(Shape::line(arc, Stroke::new(1_f32, TEAL)));
+                    if pick.is_some_and(|m| {
+                        let v = tip - u;
+                        let t = (m - u).dot(v) / v.length_sq().max(0.001);
+                        m.distance(u + v * t.clamp(0., 1.)) < 6.
+                    }) {
+                        next = Some(v.token.clone());
+                        best = 0.;
+                    }
+                } else if v.art == "Decke" {
                     pen.rect_stroke(
                         Rect::from_two_pos(u, b),
                         0,
@@ -149,13 +207,22 @@ impl Ansicht {
                     pen.line_segment([u, b], Stroke::new(width, tone));
                 }
                 if wahl.as_ref() == Some(&v.token) {
-                    selected = Some((u, b, width, &v.token))
+                    selected = Some((
+                        u,
+                        b,
+                        if matches!(v.art.as_str(), "Tür" | "Treppenlauf") {
+                            0.
+                        } else {
+                            width
+                        },
+                        &v.token,
+                    ))
                 }
                 if let Some(mouse) = pick {
                     let nearest = u + delta
                         * ((mouse - u).dot(delta) / delta.length_sq().max(0.001)).clamp(0., 1.);
                     let d = mouse.distance(nearest);
-                    if d < best && v.art != "Decke" {
+                    if (d < best || (v.art == "Tür" && d <= best)) && v.art != "Decke" {
                         best = d;
                         next = Some(v.token.clone());
                     }

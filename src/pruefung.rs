@@ -1,6 +1,6 @@
 use super::*;
 fn same(a: &Hit, b: &Hit) -> bool {
-    a.models == b.models && a.pair == b.pair
+    a.models == b.models && a.pair == b.pair && a.role() == b.role()
 }
 fn near(a: &Hit, b: &Hit) -> bool {
     same(a, b) && dist(a.point, b.point) <= 800.
@@ -96,7 +96,15 @@ impl Stand {
                         if gap >= self.rule as f64 - 1e-7 && !(surface && gap <= 1e-6) {
                             if tracked.contains(&(models.clone(), pair.clone())) {
                                 let v = measured
-                                    .entry((models.clone(), pair))
+                                    .entry((
+                                        models.clone(),
+                                        pair,
+                                        if i == 0 {
+                                            a.kind.clone()
+                                        } else {
+                                            String::new()
+                                        },
+                                    ))
                                     .or_insert(f64::INFINITY);
                                 *v = v.min(gap);
                             }
@@ -140,7 +148,7 @@ impl Stand {
                     self.issues[i]
                         .hits
                         .iter()
-                        .any(|old| dist(h.point, old.point) < 1.)
+                        .any(|old| old.role() == h.role() && dist(h.point, old.point) < 1.)
                 })
             });
             let bucket = buckets.entry(key).or_default();
@@ -187,6 +195,9 @@ impl Stand {
                         "{:?}",
                         (&p.bezug.projekt_id, &h.models, &h.pair, h.point)
                     ));
+                    if !h.role().is_empty() {
+                        guid = uuid(&format!("{guid}:{}", h.role()));
+                    }
                     if !guids.insert(guid.clone()) {
                         guid = uuid(&format!("{guid}:{}", h.key))
                     }
@@ -194,6 +205,11 @@ impl Stand {
                         "K-017 · LK-12 × UZ-04".into()
                     } else {
                         format!("K-{:03} · {} × {}", k + 18, h.pair[0], h.pair[1])
+                    };
+                    let title = if h.role().is_empty() {
+                        title
+                    } else {
+                        format!("{title} · {}", h.role())
                     };
                     self.issues.push(Issue {
                         guid,
@@ -230,7 +246,15 @@ impl Stand {
                     "Nicht prüfbar".into()
                 } else if q.rule != Some((self.rule, self.classes.clone())) {
                     "Regel geändert · nicht vergleichbar".into()
-                } else if let Some(gap) = measured.get(&(h.models.clone(), h.pair.clone())) {
+                } else if let Some(gap) = measured.get(&(
+                    h.models.clone(),
+                    h.pair.clone(),
+                    if h.models[0] == "PLAN" {
+                        h.shapes[0].kind.clone()
+                    } else {
+                        String::new()
+                    },
+                )) {
                     format!("Abschluss prüfen · {:.2} mm", gap)
                 } else {
                     "Nicht prüfbar".into()
@@ -241,12 +265,16 @@ impl Stand {
             .iter()
             .map(|&i| {
                 let h = &self.issues[i].hits[0];
-                (h.models.clone(), h.pair.clone())
+                (h.models.clone(), h.pair.clone(), h.role().to_owned())
             })
             .collect();
         for (k, q) in self.issues.iter_mut().enumerate() {
             if !used.contains(&k)
-                && active.contains(&(q.hits[0].models.clone(), q.hits[0].pair.clone()))
+                && active.contains(&(
+                    q.hits[0].models.clone(),
+                    q.hits[0].pair.clone(),
+                    q.hits[0].role().to_owned(),
+                ))
             {
                 q.status = "Ort erneut zuordnen".into()
             }
@@ -339,7 +367,7 @@ impl Stand {
  "model":m.name,"ifcProject":m.source,"originM":m.origin,"mmPerUnit":m.factor,"controlPointsMm":m.refs,
  "revision":m.revision,"hash":m.hash,"shiftMm":m.shift,"rotationDeg":m.turn as f64*90.+m.angle
  })).collect::<Vec<_>>();
-        let hits=q.hits.iter().map(|t|json!({"hitId":t.key,"models":t.models,"objects":t.pair,"pointM":t.point.map(|v|v/1000.),"measurement":t.measurement()})).collect::<Vec<_>>();
+        let hits=q.hits.iter().map(|t|json!({"hitId":t.key,"models":t.models,"objects":t.pair,"pointM":t.point.map(|v|v/1000.),"part":t.shapes[0].part,"role":t.role(),"measurement":t.measurement()})).collect::<Vec<_>>();
         let payload = json!({"fixtureOnly":p.bezug.beispiel,"selectedHit":h.key,"guid":q.guid,"subject":q.title,"question":q.note,"planZmm":q.plan_z,"assignee":q.owner,"comments":q.comments,"hits":hits,"viewpointM":h.point.map(|v|v/1000.),"zoom":q.zoom,"elevation":q.elevation,"run":self.run,"minimumMm":self.rule,"classes":self.classes,"sources":sources});
         let v = json!({"request":r,"result":{"type":"coordination.topicDraft","baseRevision":r["revisionId"],"undoRef":r["operationId"],"automaticApproval":false,"automaticPublication":false,"payload":payload}});
         let v = if p.bezug.beispiel {
@@ -366,7 +394,7 @@ impl Issue {
 impl Stand {
     pub(super) fn report(&self, p: &Plan) -> Value {
         let models=self.models.iter().map(|m|json!({"model":m.name,"sourceProject":m.source,"revision":m.revision,"hash":m.hash,"originM":m.origin,"mmPerUnit":m.factor,"pointsMm":m.refs,"shiftMm":m.shift,"turnDeg":m.turn as f64*90.+m.angle,"confirmed":m.confirmed,"bodies":m.bodies.len(),"skipped":m.skipped})).collect::<Vec<_>>();
-        let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"planZmm":q.plan_z,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"planZmm":q.plan_z,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"part":h.shapes[0].part,"role":h.role(),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
         json!({"format":"coordinate.report/1","fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
     }
 }

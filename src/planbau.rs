@@ -24,25 +24,26 @@ impl Plate {
         Some(self.slab.filter(|x| *x > 0.)? + self.finish.filter(|x| *x >= 0.)?)
     }
 }
-#[derive(Deserialize)]
-pub(super) struct Stair {
-    lower: usize,
-    start: Pt,
-    end: Pt,
-    width: f64,
-    margin: f64,
-    rises: usize,
-    covered: usize,
+#[derive(Clone, Deserialize)]
+pub struct Stair {
+    pub lower: usize,
+    pub start: Pt,
+    pub end: Pt,
+    pub width: f64,
+    pub margin: f64,
+    pub rises: usize,
+    pub covered: usize,
 }
 impl Stair {
-    fn hole(&self) -> Result<Vec<Pt>, String> {
+    pub fn hole(&self) -> Result<Vec<Pt>, String> {
         let (dx, dy) = (self.end.x - self.start.x, self.end.y - self.start.y);
         let l = dx.hypot(dy);
-        if self.rises < 2
+        if !(3..=48).contains(&self.rises)
             || self.covered > self.rises - 2
-            || self.width <= 0.
-            || self.margin < 0.
-            || l < 1e-8
+            || !(0.4..=4.).contains(&self.width)
+            || !(0.0..=0.4).contains(&self.margin)
+            || !(0.5..=24.).contains(&l)
+            || !(0.04..=1.5).contains(&(l / (self.rises - 1) as f64))
             || dx.abs().min(dy.abs()) > 1e-8
         {
             return Err("Treppenöffnung ungültig".into());
@@ -68,6 +69,8 @@ pub struct Bau {
     pub storeys: Vec<Option<String>>,
     pub clear: Vec<Option<f64>>,
     pub layers: Vec<Layer>,
+    pub stairs: BTreeMap<String, Stair>,
+    pub doors: BTreeMap<String, (bool, bool)>,
     pub cuts: BTreeMap<String, [f64; 4]>,
     pub missing: Vec<String>,
 }
@@ -136,10 +139,28 @@ impl Bau {
         for i in (0..g).rev() {
             out.z[i] = out.z[i + 1].zip(step(i)).map(|(z, d)| z - d)
         }
+        let mut lower = HashSet::new();
         for stair in &house.stairs {
+            if !lower.insert(stair.lower) {
+                return Err("Mehrere Treppen zum selben PLAN-Anschluss".into());
+            }
+            stair.hole()?;
+            let key = format!("stair/{}", stair.lower);
+            if let Some(id) = get(key.clone(), "STAIR")? {
+                out.stairs.insert(id, stair.clone());
+            } else {
+                out.missing
+                    .push(format!("{key} · Treppenlauf gesperrt, PLAN-Kennung fehlt"));
+            }
             if stair.lower >= n - 1 {
                 return Err("Treppenloch ohne oberes Geschoss".into());
             }
+        }
+        if h.other.iter().any(|e| {
+            (e.kind == "STAIR" || e.slot.starts_with("stair/"))
+                && !out.stairs.contains_key(&e.token)
+        }) {
+            return Err("Treppenkennung ohne zugehörigen PLAN-Lauf".into());
         }
         for i in 0..=n {
             let roof = i == n;
@@ -224,6 +245,16 @@ impl Bau {
             || o["host"]["project"].as_str().is_some_and(|x| x != project)
         {
             return Err(bad());
+        }
+        if e.kind == "door" {
+            if o["reversed"].as_bool().is_some_and(|v| v != (a > b))
+                || o["back_swing"].as_bool().is_some_and(|v| v != e.back_swing)
+            {
+                return Err(format!(
+                    "Tür {token} · Anschlag und Öffnungsrichtung widersprechen PLAN"
+                ));
+            }
+            self.doors.insert(token.into(), (a > b, e.back_swing));
         }
         let Some(sill) = o["sill"].as_f64().or(e.sill) else {
             return Ok(());

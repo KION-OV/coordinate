@@ -110,6 +110,8 @@ struct Element {
     height: f64,
     host: u32,
     sill: Option<f64>,
+    #[serde(default)]
+    back_swing: bool,
 }
 fn art(klasse: &str) -> (&str, &str) {
     match klasse {
@@ -282,6 +284,18 @@ impl Plan {
         }
         if !ids.is_empty() {
             return Err("Der Plan enthält unaufgelöste Referenzen.".into());
+        }
+        for (token, s) in &bau.stairs {
+            teile.push(Bauteil {
+                token: token.clone(),
+                art: "Treppenlauf".into(),
+                geschoss: s.lower,
+                a: s.start,
+                b: s.end,
+                dicke: s.width,
+                hoehe: 0.,
+                bezug: None,
+            });
         }
         let meta = h.book.meta;
         Ok(Self {

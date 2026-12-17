@@ -117,6 +117,7 @@ impl Form {
             {
                 let [x, y, z, a, b, c] = numbers(s).map_err(|e| format!("{} · {e}", w.token))?;
                 let body = Body {
+                    part: String::new(),
                     open: false,
                     mesh: Default::default(),
                     id: w.token.clone(),
@@ -131,6 +132,23 @@ impl Form {
                     ));
                 }
                 model.bodies.push(body);
+                continue;
+            }
+            if w.art == "Treppenlauf" {
+                match (
+                    self.elevation(p, w.geschoss)?,
+                    self.elevation(p, w.geschoss + 1)?,
+                ) {
+                    (Some(z), Some(top)) => {
+                        model.bodies.extend(ausbau::stairs(p, &w.token, z, top)?)
+                    }
+                    _ => model
+                        .skipped
+                        .push(format!("{} · Treppenlauf ohne Höhenbezug", w.token)),
+                }
+                continue;
+            }
+            if w.art == "Tür" {
                 continue;
             }
             if w.art != "Wand" {
@@ -179,6 +197,16 @@ impl Form {
                 if a < 0. || b > len || a >= b || c < 0. || d > w.hoehe || c >= d {
                     return Err(format!("{} liegt außerhalb der Wand", o.token));
                 }
+                if o.art == "Tür"
+                    && !self
+                        .overrides
+                        .get(&o.token)
+                        .is_some_and(|s| !s.trim().is_empty())
+                {
+                    model
+                        .bodies
+                        .extend(ausbau::door(p, w, &o.token, z, [a, b, c, d])?);
+                }
                 cuts.push([a, b, c, d])
             }
             if !ok {
@@ -205,6 +233,7 @@ impl Form {
                 }
                 for (lo, hi) in ranges {
                     let mut body = Body {
+                        part: String::new(),
                         open: false,
                         mesh: Default::default(),
                         id: w.token.clone(),
@@ -236,6 +265,21 @@ impl Form {
                     model.bodies.push(body)
                 }
             }
+        }
+        let present = model
+            .bodies
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect::<HashSet<_>>();
+        for token in p
+            .bau
+            .doors
+            .keys()
+            .filter(|id| !present.contains(id.as_str()))
+        {
+            model.skipped.push(format!(
+                "{token} · Tür nicht prüfbar, Wandbezug, Ersatzkörper oder Öffnung prüfen"
+            ));
         }
         Ok(model)
     }
@@ -392,6 +436,7 @@ impl Stand {
  });
  }
  ui.collapsing("Geschosse, Öffnungen und Bauteile ergänzen",|ui|{
+ ui.label("Treppen, Zargen und geschlossenes Türblatt folgen dem PLAN-IFC-Modell. DOORSWING prüft den CAD-Schwenkbereich getrennt. Zusätzliche Aufbauten, Beschläge und Geländer sind offen.");
  ui.label("OK Fertigfußboden in m. Lokale Korrekturen gelten für Wände und Platten. Leeren stellt PLAN wieder her.");
  for (i,name) in p.ebenen.iter().enumerate(){
  let source=p.bau.z.get(i).copied().flatten().map_or_else(||"offen".into(),|z|format!("{z:+.3} m"));
@@ -566,6 +611,7 @@ fn format_z_und_treppenloch() -> R<()> {
         kind: "TEST".into(),
         lo: [x - 5., y - 5., -500.],
         hi: [x + 5., y + 5., 0.],
+        part: String::new(),
         open: false,
         mesh: Default::default(),
     };
@@ -574,5 +620,122 @@ fn format_z_und_treppenloch() -> R<()> {
     correction.levels.insert(1, "0.1".into());
     let changed = correction.plan(&p, [[0.; 3]; 2], &BTreeMap::new())?;
     assert!((changed.bodies.iter().find(|b| b.id == layer.id).unwrap().lo[2] + 230.).abs() < 1e-6);
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "Synthetisches PLAN-Referenzhaus"]
+fn referenzhaus_bewegung_und_treppe() -> R<()> {
+    use std::io::Read;
+    let path = std::env::var("COORDINATE_PLAN_TEST").unwrap();
+    let p = Plan::oeffnen(Path::new(&path), &std::sync::atomic::AtomicBool::new(false))?;
+    let target = [[0.; 3], [1000., 0., 0.]];
+    let m = Form::default().plan(&p, target, &BTreeMap::new())?;
+    assert_eq!(p.bau.stairs.len(), 2);
+    for (id, s) in &p.bau.stairs {
+        let parts = m.bodies.iter().filter(|b| &b.id == id).collect::<Vec<_>>();
+        assert_eq!(parts.len(), s.rises * 2 + 1);
+        let start = p.bau.z[s.lower].unwrap() * 1000.;
+        let end = p.bau.z[s.lower + 1].unwrap() * 1000.;
+        assert!((parts[0].hi[2] - start - (end - start) / s.rises as f64).abs() < 1e-6);
+        assert!((parts.last().unwrap().hi[2] - end).abs() < 1e-6);
+    }
+    assert_eq!(
+        m.bodies.iter().filter(|b| b.kind == "DOORLEAF").count(),
+        p.anzahl("Tür")
+    );
+    let door = p.teile.iter().find(|t| t.art == "Tür").unwrap();
+    let back = p.bau.doors[&door.token].1;
+    let dx = door.b.x - door.a.x;
+    let dy = door.b.y - door.a.y;
+    let swing = if back { -1. } else { 1. };
+    let body = |k: &str| {
+        m.bodies
+            .iter()
+            .find(|b| b.id == door.token && b.kind == k)
+            .unwrap()
+    };
+    let probe = |y: f64| {
+        let mid = [
+            (door.a.x + 0.5 * dx - y * swing * dy) * 1000.,
+            (door.a.y + 0.5 * dy + y * swing * dx) * 1000.,
+            body("DOORLEAF").lo[2] + 250.,
+        ];
+        Body {
+            id: "probe".into(),
+            kind: "TEST".into(),
+            lo: mid.map(|a| a - 10.),
+            hi: mid.map(|a| a + 10.),
+            open: false,
+            part: String::new(),
+            mesh: Default::default(),
+        }
+    };
+    assert!(measure(body("DOORLEAF"), &probe(0.)).1 < 0.);
+    assert!(measure(body("DOORSWING"), &probe(0.5)).1 < 0.);
+    assert!(measure(body("DOORSWING"), &probe(-0.5)).1 > 0.);
+    assert!(measure(body("DOORLEAF"), &probe(0.5)).1 > 0.);
+    for b in m
+        .bodies
+        .iter()
+        .filter(|b| Some(&b.id) == door.bezug.as_ref())
+    {
+        assert!(measure(b, &probe(0.)).1 > 0.)
+    }
+    let mut other = empty_plan(&p, target)?;
+    other.name = "Rohr".into();
+    other.bodies.push(probe(0.5));
+    let mut third = empty_plan(&p, target)?;
+    third.name = "Lüftung".into();
+    let mut state = Stand {
+        models: vec![m.clone(), other, third],
+        target,
+        rule: 0,
+        ..Default::default()
+    };
+    state.run_checks(&p)?;
+    assert!(state
+        .issues
+        .iter()
+        .all(|q| q.hits.iter().all(|h| h.models[0] != h.models[1])));
+    let q = state
+        .issues
+        .iter()
+        .find(|q| q.hits[0].pair[0] == door.token && q.hits[0].role() == "Schwenkbereich")
+        .unwrap();
+    let guid = q.guid.clone();
+    let mut topic = q.clone();
+    topic.note = "Bewegungsfreiheit prüfen".into();
+    let bytes = bcf::export(&topic, &topic.hits[0], &p.bezug.revision).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    for (file, expected) in [
+        ("markup.bcf", "Schwenkbereich"),
+        ("viewpoint.bcfv", door.token.as_str()),
+    ] {
+        let mut xml = String::new();
+        zip.by_name(&format!("{guid}/{file}"))
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        assert!(xml.contains(expected));
+    }
+    state.models[1].revision = "B".into();
+    state.models[1].bodies[0] = probe(-0.5);
+    state.run_checks(&p)?;
+    assert!(state
+        .issues
+        .iter()
+        .find(|q| q.guid == guid)
+        .unwrap()
+        .status
+        .starts_with("Abschluss prüfen"));
+    state.models[0]
+        .bodies
+        .iter_mut()
+        .find(|b| b.kind == "STAIR")
+        .unwrap()
+        .id = "falsch".into();
+    assert!(state.validate(&p).is_err());
     Ok(())
 }

@@ -157,6 +157,7 @@ fn bodies(db: &Db, a: &[String], factor: f64, kind: &str) -> Option<Vec<Body>> {
         for item in list(shape.get(3)?)? {
             let (lo, hi) = solid(db, &item, f)?;
             out.push(Body {
+                part: String::new(),
                 open: false,
                 mesh: Default::default(),
                 id: a.first()?.trim_matches('\'').into(),

@@ -15,6 +15,7 @@ pub fn body(id: String, kind: String, faces: Vec<Face>) -> Body {
         }
     }
     Body {
+        part: String::new(),
         open: false,
         id,
         kind,
