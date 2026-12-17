@@ -98,7 +98,7 @@ pub fn speichern(path: &Path, p: &Plan, s: &Stand) -> Result<(), String> {
         quelle: p.bezug.clone(),
         entwurf: s.clone(),
     };
-    let b = serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?;
+    let b = serde_json::to_vec(&data).map_err(|e| e.to_string())?;
     if b.len() as u64 > LIMIT {
         return Err("Der Entwurf ist zu groß.".into());
     }

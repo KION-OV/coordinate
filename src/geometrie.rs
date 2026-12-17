@@ -15,6 +15,7 @@ pub fn body(id: String, kind: String, faces: Vec<Face>) -> Body {
         }
     }
     Body {
+        open: false,
         id,
         kind,
         lo,
@@ -226,6 +227,7 @@ struct Best<'a> {
     d2: f64,
     point: P,
     cross: bool,
+    surfaces: bool,
     a: &'a Tree,
     b: &'a Tree,
 }
@@ -238,6 +240,9 @@ impl Best<'_> {
         }
     }
     fn inside(&self, t: T, p: P) -> bool {
+        if self.surfaces {
+            return false;
+        }
         let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero() * 0.00001;
         [p + n, p - n]
             .into_iter()
@@ -259,8 +264,17 @@ pub fn measure(a: &Body, b: &Body) -> (V, f64) {
         cross: false,
         a: &l,
         b: &r,
+        surfaces: a.open || b.open,
     };
     l.pair(&r, &mut best);
+    if best.surfaces {
+        if !a.open && y.iter().flatten().any(|&v| l.contains(v))
+            || !b.open && x.iter().flatten().any(|&v| r.contains(v))
+        {
+            return (best.point.to_array(), 0.);
+        }
+        return (best.point.to_array(), best.d2.sqrt());
+    }
     // Überdeckung ist für allgemeine Netze ein Volumenbefund ohne erfundene Eindringtiefe.
     if !best.cross {
         'outer: for (set, other) in [(&x, &r), (&y, &l)] {
@@ -283,4 +297,66 @@ pub fn measure(a: &Body, b: &Body) -> (V, f64) {
         best.point.to_array(),
         if best.cross { -EPS } else { best.d2.sqrt() },
     )
+}
+
+// Zusammenhängende Schalen unabhängig von der Dreiecksreihenfolge bilden.
+// Eingeschlossene Schalen verbleiben am äußeren Netz (Hohlräume).
+pub fn components(id: &str, kind: &str, mut triangles: Vec<Face>) -> (Vec<Body>, usize) {
+    let before = triangles.len();
+    triangles.retain(|f| {
+        let [a, b, c] = f.map(P::from_array);
+        a.is_finite()
+            && b.is_finite()
+            && c.is_finite()
+            && (b - a).cross(c - a).length_squared() > 1e-20
+    });
+    let ignored = before - triangles.len();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i]
+        }
+        i
+    }
+    let mut parent: Vec<usize> = (0..triangles.len()).collect();
+    let mut vertices = std::collections::HashMap::new();
+    for (i, t) in triangles.iter().enumerate() {
+        for p in t {
+            let key = p.map(|x| (x * 1000.).round() as i64);
+            if let Some(j) = vertices.insert(key, i) {
+                let a = root(&mut parent, i);
+                let b = root(&mut parent, j);
+                parent[a.max(b)] = a.min(b)
+            }
+        }
+    }
+    let mut parts = BTreeMap::<usize, Vec<Face>>::new();
+    for (i, t) in triangles.into_iter().enumerate() {
+        parts.entry(root(&mut parent, i)).or_default().push(t)
+    }
+    let mut bodies = vec![];
+    for (_, mut f) in parts {
+        f.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        let mut b = body(id.into(), kind.into(), f);
+        b.open = !closed(&b.mesh);
+        bodies.push(b)
+    }
+    bodies.sort_by(|a, b| {
+        let v = |m: &Body| P::from_array(m.hi).distance_squared(P::from_array(m.lo));
+        v(b).total_cmp(&v(a)).then(a.lo.partial_cmp(&b.lo).unwrap())
+    });
+    let mut out: Vec<Body> = vec![];
+    for b in bodies {
+        if !b.open {
+            if let Some(outer) = out
+                .iter_mut()
+                .find(|o| !o.open && (0..3).all(|k| o.lo[k] < b.lo[k] && o.hi[k] > b.hi[k]))
+            {
+                std::sync::Arc::make_mut(&mut outer.mesh).extend_from_slice(&b.mesh);
+                continue;
+            }
+        }
+        out.push(b)
+    }
+    (out, ignored)
 }

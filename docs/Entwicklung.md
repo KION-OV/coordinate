@@ -18,6 +18,7 @@ Aus [KIONOV.plan, Stand bf3fb6e](https://github.com/KION-OV/plan/tree/bf3fb6e9d3
 | [design.rs](../src/design.rs) und [anzeige.rs](../src/anzeige.rs) | Schriften, Menü, Symbole, Farben, Kennzahlen und Zeichenflächen |
 | [profil.rs](../src/profil.rs) | Identität und Einstiegstexte von KIONOV.coordinate |
 | [lieferung.rs](../src/lieferung.rs) und [lauf.rs](../src/lauf.rs) | Direkte Dateiauswahl, lokale Maße, Öffnungen und abbrechbarer Prüflauf |
+| [cde.rs](../src/cde.rs) und [index.rs](../src/index.rs) | Persönlicher CDE-Zugang, BCF-Eingang und räumliche Vorauswahl |
 | [geometrie.rs](../src/geometrie.rs) | Dreiecksabstand, Kanten, Innenraum und räumliche Vorauswahl |
 | [astra.rs](../src/astra.rs) und [planauftrag.rs](../src/planauftrag.rs) | Lokale KI-Werkzeuge und persönliches PLAN-Auftragsregister |
 | [koord.rs](../src/koord.rs) und [ifc.rs](../src/ifc.rs) | Lieferung, Bezüge, IFC4-Teilmenge und Transformation |
@@ -50,8 +51,12 @@ Die Sichtprobe in diesem Repository stammt aus der nativen Windows-Anwendung. Di
 - Für einen BCF-Gegencheck die Umgebungsvariable `COORDINATE_PROBE` auf einen freien Pfad wie `test.bcf` setzen. Der Test schreibt K-017. Eine mit einem anderen Werkzeug kommentierte Kopie daneben als `test.reply.bcf` ablegen. Vor einem weiteren Durchlauf einen freien Ausgabepfad mit passendem Antwortnamen wählen. Der Test erwartet genau eine neue Antwort und beim zweiten Lesen keine weitere. Die XML-Datenmodelle aus bcf-client 0.9.0 konnten Thema, Auswahl, Kamera und Bildverweis lesen. Die darin erstellte Antwort wurde als komprimiertes BCF wieder eingelesen.
 - Der lokale KI-Test bindet kurzzeitig einen freien Loopback-Port. Eine kontrollierte Antwort ändert erst nach Übernahme die Regel von 50 auf 75 mm. Die tatsächliche Qualität ist vom gewählten Modell abhängig.
 
+## CDE-Austausch lokal prüfen
+
+Für den Integrationstest vor `cargo test --locked` die Umgebungsvariable `COORDINATE_CDE_TEST_EXE` auf die lokale ausführbare Datei von KIONOV.cde setzen. Ohne diese Angabe überspringt der Test den Dienstaufruf. Der Test startet einen eigenen Dienst an 127.0.0.1 mit einer temporären Datenbank. Zwei Konten tauschen synthetische BCF-Revisionen aus. Der Test prüft die einmalige Übernahme des Kommentars und den erneuten Leseversuch nach Rechteentzug. Ein bestehender Projektserver wird dafür nicht benötigt.
+
 ## Grenzen des aktuellen Stands
 
-Der Schnitt verwendet vereinfachte Quader. Die Fachmodelle unterstützen analytische Körper, geschlossene Netze aus IFC-Lite und lokale BCF-Dateien. Allgemeine IFC-Geometrie, CDE-Übertragung und Freigabe stehen aus.
+Der Schnitt verwendet vereinfachte Quader. Die Fachmodelle unterstützen analytische Körper, geschlossene Netze aus IFC-Lite und lokale BCF-Dateien. Offene Flächen erlauben keinen Volumennachweis. CDE verwendet persönliche Schlüssel. Ein separater OIDC-Login und die Freigabe sind nicht Teil des Fachwerkzeugs.
 
 Das Programm verwendet keine Telemetrie und benötigt für die lokalen Beispiele keinen Netzzugriff. Aus Quellstand und Nutzertexten können vertrauliche Daten in einem selbst gespeicherten Entwurf entstehen. Nur synthetische Testfälle in dieses Repository aufnehmen. Das betrifft auch Bildschirmfotos und Ausgaben der Kommandozeile.

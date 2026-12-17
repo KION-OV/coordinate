@@ -7,6 +7,10 @@ use std::{
 #[derive(Deserialize, Debug)]
 #[serde(tag = "tool", deny_unknown_fields)]
 enum Suggestion {
+    #[serde(rename = "runChecks")]
+    Run { reason: String },
+    #[serde(rename = "inspect")]
+    Inspect { reason: String, guid: String },
     #[serde(rename = "draftTopic")]
     Topic {
         reason: String,
@@ -29,7 +33,9 @@ enum Suggestion {
 impl Suggestion {
     fn reason(&self) -> &str {
         match self {
-            Self::Topic { reason, .. }
+            Self::Run { reason }
+            | Self::Inspect { reason, .. }
+            | Self::Topic { reason, .. }
             | Self::Rule { reason, .. }
             | Self::Align { reason }
             | Self::Split { reason, .. } => reason,
@@ -38,6 +44,15 @@ impl Suggestion {
     fn edit(&mut self, ui: &mut Ui) {
         ui.label(self.reason());
         match self {
+            Self::Run { .. } => {
+                ui.label(
+                    "Quellen erneut lesen, eingestellte Regel prüfen und Vorgänge abgleichen.",
+                );
+            }
+            Self::Inspect { guid, .. } => {
+                ui.label("Vorgang auswählen");
+                ui.text_edit_singleline(guid);
+            }
             Self::Topic {
                 title,
                 question,
@@ -79,6 +94,22 @@ impl Suggestion {
             return Err("Begründung fehlt".into());
         }
         match self {
+            Self::Run { .. } => {
+                if !s.ready() {
+                    return Err("Erst die Lage bestätigen.".into());
+                }
+            }
+            Self::Inspect { guid, .. } => {
+                if s.run.is_none() {
+                    return Err("Prüfung fehlt".into());
+                }
+                s.selected = s
+                    .issues
+                    .iter()
+                    .position(|q| q.guid == *guid)
+                    .ok_or("Im aktuellen Stand fehlt dieser Vorgang.")?;
+            }
+
             Self::Topic {
                 title,
                 question,
@@ -150,9 +181,11 @@ fn ask(model: String, port: u16, context: Value, instruction: String) -> R<Sugge
 {"tool":"draftTopic","reason":"...","title":"...","question":"...","assignee":""}
 {"tool":"checkRule","reason":"...","left":"","right":"","minimum_mm":0}
 {"tool":"align","reason":"..."}
+{"tool":"runChecks","reason":"..."}
+{"tool":"inspect","guid":"...","reason":"..."}
 {"tool":"splitHit","reason":"...","index":1}
 Kein Versand, keine Freigabe, keine erfundenen Messwerte oder Personen. Index beginnt bei 1. Für align werden die Kontrollpunkte lokal berechnet. Übernimm bekannte Regeln, außer bei ausdrücklich gewünschter Änderung."#;
-    let request = json!({"model":model,"stream":false,"messages":[{"role":"system","content":system},{"role":"user","content":format!("Kontext: {context}\nAuftrag: {instruction}")}]});
+    let request = json!({"model":model,"temperature":0.0,"max_tokens":900,"chat_template_kwargs":{"enable_thinking":false},"stream":false,"messages":[{"role":"system","content":system},{"role":"user","content":format!("Kontext: {context}\nAuftrag: {instruction}")}]});
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -177,6 +210,7 @@ Kein Versand, keine Freigabe, keine erfundenen Messwerte oder Personen. Index be
     serde_json::from_str(msg).map_err(|e| format!("Werkzeugantwort abgewiesen · {e}"))
 }
 pub struct Client {
+    available: Vec<String>,
     port: u16,
     model: String,
     prompt: String,
@@ -188,11 +222,15 @@ pub struct Client {
 impl Default for Client {
     fn default() -> Self {
         Self {
+            available: vec![],
             port: std::env::var("KIONOV_ASTRA_PORT")
+                .or_else(|_| std::env::var("KIONOV_LLM_PORT"))
                 .ok()
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(11434),
-            model: std::env::var("KIONOV_ASTRA_MODEL").unwrap_or_default(),
+            model: std::env::var("KIONOV_ASTRA_MODEL")
+                .or_else(|_| std::env::var("KIONOV_LLM_MODEL"))
+                .unwrap_or_default(),
             prompt: String::new(),
             waiting: None,
             context: None,
@@ -203,14 +241,26 @@ impl Default for Client {
 }
 impl Stand {
     fn context(&self, p: &Plan) -> Value {
-        let issue=self.issues.get(self.selected).filter(|_|self.run.is_some()).map(|q|json!({"guid":q.guid,"title":q.title,"question":q.note,"owner":q.owner,"state":q.status,"hits":q.hits.iter().map(|h|json!({"pair":h.pair,"xyz_mm":h.point,"measurement":h.measurement()})).collect::<Vec<_>>()}));
-        json!({"fixture":p.bezug.beispiel,"revision":p.bezug.revision,"source":p.bezug.digest,"operation":self.bound.as_ref().map(|r|&r["operationId"]),"run":self.run,"issue":issue,"rule":[self.rule,self.classes],"target_mm":self.target,"models":self.models.iter().map(|m|json!({"name":m.name,"revision":m.revision,"hash":m.hash,"shift":m.shift,"turn":m.turn,"angle":m.angle,"confirmed":m.confirmed,"points_mm":m.refs,"skipped":m.skipped.len(),"classes":m.bodies.iter().map(|b|b.kind.as_str()).collect::<std::collections::BTreeSet<_>>()})).collect::<Vec<_>>()})
+        let issue=self.issues.get(self.selected).filter(|_|self.run.is_some()).map(|q|json!({"guid":q.guid,"title":q.title,"question":q.note,"owner":q.owner,"state":q.state(),"comments":q.comments,"hits":q.hits.iter().take(40).map(|h|json!({"pair":h.pair,"xyz_mm":h.point,"measurement":h.measurement()})).collect::<Vec<_>>()}));
+        let choices = self
+            .issues
+            .iter()
+            .filter(|_| self.run.is_some())
+            .take(50)
+            .map(|q| json!({"guid":q.guid,"title":q.title,"state":q.state()}))
+            .collect::<Vec<_>>();
+        json!({"choices":choices,"fixture":p.bezug.beispiel,"revision":p.bezug.revision,"source":p.bezug.digest,"operation":self.bound.as_ref().map(|r|&r["operationId"]),"run":self.run,"issue":issue,"rule":[self.rule,self.classes],"target_mm":self.target,"models":self.models.iter().map(|m|json!({"name":m.name,"revision":m.revision,"hash":m.hash,"shift":m.shift,"turn":m.turn,"angle":m.angle,"confirmed":m.confirmed,"points_mm":m.refs,"skipped":m.skipped.len(),"classes":m.bodies.iter().map(|b|b.kind.as_str()).collect::<std::collections::BTreeSet<_>>()})).collect::<Vec<_>>()})
     }
     pub fn assistant(&mut self, ui: &mut Ui, p: &Plan, v: &mut View) {
+        let mut action = None;
         let c = &mut v.ai;
         ui.collapsing("KI auf diesem Rechner",|ui|{
  ui.label("Nur einen lokal arbeitenden Server ohne Cloud-Weiterleitung verwenden. Keine Zugangsdaten eingeben.");
  ui.horizontal(|ui|{ui.label("127.0.0.1");ui.add(DragValue::new(&mut c.port).range(1..=65535));});
+ if ui.button("Lokale Modelle anzeigen").clicked(){
+ match models(c.port){Ok(list)=>{c.available=list;c.message=format!("{} Modelle gefunden.",c.available.len())},Err(e)=>{c.available.clear();c.message=e}}
+ }
+ for model in &c.available{ui.selectable_value(&mut c.model,model.clone(),model);}
  ui.add(TextEdit::singleline(&mut c.model).hint_text("Lokaler Modellname").desired_width(f32::INFINITY));
  ui.add(TextEdit::multiline(&mut c.prompt).hint_text("Auftrag oder Korrektur").desired_width(f32::INFINITY).desired_rows(3));
  ui.collapsing("Übermittelter Kontext",|ui|{ui.label(self.context(p).to_string());});
@@ -234,12 +284,52 @@ impl Stand {
  let stale=c.context.as_ref()!=Some(&self.context(p))||self.pending;
  if stale{ui.colored_label(RED,"Stand geändert. Neu anfragen.");}
  if ui.add_enabled(!stale,Button::new("Geprüft übernehmen")).clicked(){
- match s.apply(self){Ok(())=>{c.preview=None;c.message="Im Entwurf übernommen.".into()},Err(e)=>c.message=e}
+ action=c.preview.take();
  }
  if ui.button("Verwerfen").clicked(){c.preview=None}
  }
  ui.label(&c.message);
  });
+        if let Some(s) = action {
+            let result = (|| -> R<String> {
+                if self.pending || v.job.is_some() {
+                    return Err("Erst die laufende Bearbeitung abschließen.".into());
+                }
+                self.live_plan(p)?;
+                self.cde_check(p, v)?;
+                if let Some(r) = &self.bound {
+                    let b = &p.bezug;
+                    if r != &crate::planauftrag::auftrag(
+                        "coordinate",
+                        &b.projekt_id,
+                        &b.revision,
+                        &b.digest,
+                    )? {
+                        return Err("Verknüpfter Auftrag geändert. Verknüpfung prüfen.".into());
+                    }
+                }
+                if !matches!(s, Suggestion::Run { .. }) {
+                    self.current(p, v)?
+                }
+                s.apply(self)?;
+                if matches!(s, Suggestion::Run { .. }) {
+                    self.start(p, v, false)?;
+                    return Ok("Prüfung gestartet. Ergebnis im Arbeitsbereich.".into());
+                }
+                if matches!(s, Suggestion::Inspect { .. }) {
+                    v.filter.clear();
+                    v.hit = 0;
+                }
+                Ok("Im Entwurf übernommen.".into())
+            })();
+            match result {
+                Ok(text) => v.ai.message = text,
+                Err(e) => {
+                    v.ai.message = e;
+                    v.ai.preview = Some(s)
+                }
+            }
+        }
     }
 }
 
@@ -274,4 +364,30 @@ fn lokaler_werkzeugaufruf() {
     proposal.apply(&mut s).unwrap();
     assert_eq!(s.rule, 75);
     job.join().unwrap()
+}
+
+fn models(port: u16) -> R<Vec<String>> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .timeout_global(Some(Duration::from_secs(3)))
+        .build()
+        .into();
+    let mut reply = agent
+        .get(format!("http://127.0.0.1:{port}/v1/models"))
+        .call()
+        .map_err(|_| "Lokaler Modelldienst nicht erreichbar")?;
+    let body = reply
+        .body_mut()
+        .with_config()
+        .limit(512 * 1024)
+        .read_to_string()
+        .map_err(|e| e.to_string())?;
+    let data: Value = serde_json::from_str(&body).map_err(|_| "Modellliste unlesbar")?;
+    Ok(data["data"]
+        .as_array()
+        .ok_or("Modellliste fehlt")?
+        .iter()
+        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+        .collect())
 }

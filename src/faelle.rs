@@ -112,6 +112,7 @@ pub(super) const IFC:&str="ISO-10303-21;HEADER;FILE_SCHEMA(('IFC4'));ENDSEC;DATA
 #[test]
 fn schräge_körper_und_abstand() {
     let b = Body {
+        open: false,
         id: "test".into(),
         kind: "test".into(),
         lo: [-500., -50., 0.],
@@ -142,4 +143,38 @@ fn schräge_körper_und_abstand() {
     assert!((measure(&a, &at(130.)).1 - 30.).abs() < 1e-6);
     assert!(measure(&a, &at(100.)).1.abs() < 1e-6);
     assert!(measure(&a, &at(90.)).1 < 0.);
+}
+#[test]
+fn offene_und_getrennte_teile() {
+    use crate::geometrie::{components, faces};
+    let a = Body {
+        open: false,
+        mesh: Default::default(),
+        id: "Teil".into(),
+        kind: "IFCBEAM".into(),
+        lo: [0.; 3],
+        hi: [100.; 3],
+    };
+    let mut b = a.clone();
+    b.lo[0] = 3000.;
+    b.hi[0] = 3100.;
+    let mut f = faces(&a);
+    f.extend(faces(&b));
+    f.push([[0., 0., 130.], [40., 0., 130.], [0., 40., 130.]]);
+    let (parts, dropped) = components("Teil", "IFCBEAM", f);
+    assert_eq!((parts.len(), dropped), (3, 0));
+    let sheet = parts.iter().find(|p| p.open).unwrap();
+    assert!(valid(sheet));
+    assert!((measure(sheet, &a).1 - 30.).abs() < 1e-6);
+    let bodies: Vec<_> = (0..10000)
+        .map(|i| {
+            let mut b = a.clone();
+            b.lo[0] += i as f64 * 500.;
+            b.hi[0] += i as f64 * 500.;
+            b
+        })
+        .collect();
+    let index = index::Index::new(&bodies, &HashSet::new(), &["A".into(), "B".into()]);
+    let list = index.candidates(&bodies[5000], 50.);
+    assert!(list.contains(&5000) && list.len() < 30);
 }

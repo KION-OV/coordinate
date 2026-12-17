@@ -207,3 +207,16 @@ pub fn feedback(data: &[u8], q: &mut Issue) -> Resultat<usize> {
     }
     Ok(count)
 }
+
+pub fn topics(data: &[u8]) -> Resultat<Vec<String>> {
+    let zip = ZipArchive::new(Cursor::new(data))?;
+    let names: Vec<_> = zip
+        .file_names()
+        .filter_map(|path| path.strip_suffix("/markup.bcf"))
+        .map(str::to_owned)
+        .collect();
+    if names.is_empty() || names.len() > 1000 {
+        return Err("Keine oder zu viele BCF-Themen.".into());
+    }
+    Ok(names)
+}

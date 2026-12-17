@@ -28,7 +28,7 @@ Am Ausgangspunkt beträgt die Überdeckung 80 mm. Mit 50 mm Zielabstand ergibt s
 
 **Entwicklungsgrenze**
 
-Der Übungsschnitt verwendet vereinfachte Quader. Die Prüfung kombiniert analytische Quader und geschlossene IFC-Netze. Offene oder nicht aufgelöste Geometrie benötigt eine fachliche Kontrolle. CDE-Übertragung und Freigabe sind eigenständige Schritte.
+Der Übungsschnitt verwendet vereinfachte Quader. Die Prüfung kombiniert analytische Quader und IFC-Netze. Offene Netze erlauben eine Flächenmessung. Unvollständige Darstellungen bleiben sichtbar. Im Bereich Fachmodelle können berechtigte Personen IFC und BCF aus KIONOV.cde lesen und eine BCF-Revision nach Vorschau als Eingang einstellen. Freigabe und Publikation bleiben eigene Entscheidungen.
 
 Der Schnitt nutzt lokale Regeln. Im Bereich Fachmodelle kann Astra zusätzlich ein lokales Sprachmodell ansprechen. Vorschläge lassen sich prüfen, bearbeiten, übernehmen und zurücknehmen. Der [Produktentwurf](docs/Produkt.md) beschreibt den geplanten Ausbau.
 

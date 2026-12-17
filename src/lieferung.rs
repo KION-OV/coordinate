@@ -41,6 +41,7 @@ impl Form {
             {
                 let [x, y, z, a, b, c] = numbers(s).map_err(|e| format!("{} · {e}", w.token))?;
                 let body = Body {
+                    open: false,
                     mesh: Default::default(),
                     id: w.token.clone(),
                     kind: w.art.to_uppercase(),
@@ -57,6 +58,16 @@ impl Form {
                 continue;
             }
             if w.art != "Wand" {
+                model.skipped.push(format!(
+                    "{} {} · {}",
+                    w.art,
+                    w.token,
+                    if w.bezug.is_some() {
+                        "Aussparung ohne eigenen Vollkörper"
+                    } else {
+                        "kein eigener 3D-Körper"
+                    }
+                ));
                 continue;
             }
             let Some(level) = self
@@ -119,6 +130,7 @@ impl Form {
                 }
                 for (lo, hi) in ranges {
                     let mut body = Body {
+                        open: false,
                         mesh: Default::default(),
                         id: w.token.clone(),
                         kind: "WAND".into(),
@@ -152,7 +164,18 @@ impl Form {
         }
         Ok(model)
     }
-    fn prepare(&self, p: &Plan, v: &View) -> R<([V; 2], Vec<Model>)> {
+    pub(super) fn link(&mut self, i: usize, name: &str, label: &str, file: &str) {
+        let m = &mut self.models[i];
+        m.name = name.into();
+        m.revision = label.into();
+        m.filename = file.into()
+    }
+    fn prepare(
+        &self,
+        p: &Plan,
+        v: &View,
+        remote: &[Option<cde::Source>; 2],
+    ) -> R<([V; 2], Vec<Model>)> {
         let target = [
             numbers::<3>(&self.target[0])?,
             numbers::<3>(&self.target[1])?,
@@ -168,14 +191,20 @@ impl Form {
             {
                 return Err("Eindeutige Modellnamen und Revisionen angeben.".into());
             }
-            let file = Path::new(v.paths[i].trim());
-            if !file
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("ifc"))
-            {
-                return Err("Zwei IFC-Dateien auswählen.".into());
-            }
-            let bytes = load(file, 256_000_000)?;
+            let bytes = if let Some(source) = &remote[i] {
+                if !source.matches(&s.name, &s.revision) {
+                    return Err("Modellkennung oder Revision weicht vom CDE-Blatt ab.".into());
+                }
+                v.cde_bytes(source, p)?
+            } else {
+                let file = Path::new(v.paths[i].trim());
+                if !file.extension().is_some_and(|x| {
+                    x.eq_ignore_ascii_case("ifc") || x.eq_ignore_ascii_case("ifczip")
+                }) {
+                    return Err("Zwei IFC- oder IFCZIP-Dateien auswählen.".into());
+                }
+                load(file, 256_000_000)?
+            };
             let digest = hash(&bytes);
             if models.iter().any(|m| m.hash == digest) {
                 return Err("Dieselbe IFC-Datei ist zweimal ausgewählt.".into());
@@ -187,10 +216,7 @@ impl Form {
                     format!("m:{}", x.replace(',', "."))
                 }
             });
-            let (factor, refs, bodies, skipped, source, origin) = ifc::read(
-                std::str::from_utf8(&bytes).map_err(|_| "IFC bitte in UTF-8 speichern")?,
-                &refs,
-            )?;
+            let (factor, refs, bodies, skipped, source, origin) = ifc::read_bytes(&bytes, &refs)?;
             models.push(Model {
                 source,
                 origin,
@@ -199,8 +225,8 @@ impl Form {
                 hash: digest,
                 factor,
                 refs,
-                bodies,
-                skipped,
+                bodies: bodies.into(),
+                skipped: skipped.into(),
                 shift: [0.; 3],
                 turn: 0,
                 angle: 0.,
@@ -274,13 +300,18 @@ impl Stand {
  ui.push_id(i,|ui|{
  ui.separator();
  ui.label(format!("Fachmodell {} · {}",i+1,m.filename));
+ if let Some(source)=&self.remote[i]{
+ ui.label(source.title());
+ if ui.button("CDE-Verknüpfung lösen").clicked(){self.remote[i]=None;changed=true}
+ }else{
  ui.horizontal_wrapped(|ui|{
  changed|=ui.add(TextEdit::singleline(&mut v.paths[i]).hint_text("Pfad zur IFC-Datei").desired_width(260.)).changed();
  #[cfg(windows)]
- if ui.button("IFC wählen…").clicked(){if let Some(f)=rfd::FileDialog::new().add_filter("IFC",&["ifc"]).pick_file(){v.paths[i]=f.display().to_string();changed=true}}
+ if ui.button("IFC wählen…").clicked(){if let Some(f)=rfd::FileDialog::new().add_filter("IFC",&["ifc","ifczip"]).pick_file(){v.paths[i]=f.display().to_string();changed=true}}
  });
  changed|=edit(ui,"Modell",&mut m.name,"stabile Kennung");
  changed|=edit(ui,"Revision",&mut m.revision,"Lieferstand");
+ }
  changed|=edit(ui,"A",&mut m.refs[0],"#STEP-ID oder X Y Z in m");
  changed|=edit(ui,"B",&mut m.refs[1],"#STEP-ID oder X Y Z in m");
  });
@@ -304,8 +335,7 @@ impl Stand {
  apply=ui.button("Lieferung einlesen und abgleichen").clicked();
  });
         if changed {
-            self.pending = true;
-            self.run = None;
+            self.pending_update();
             v.msg.clear()
         }
         if apply {
@@ -317,7 +347,7 @@ impl Stand {
         Ok(())
     }
     pub(super) fn read_form(&mut self, p: &Plan, v: &View) -> R<()> {
-        let (target, models) = self.form.prepare(p, v)?;
+        let (target, models) = self.form.prepare(p, v, &self.remote)?;
         let mut next = self.clone();
         next.target = target;
         let unchanged = self.target == target
@@ -329,11 +359,20 @@ impl Stand {
                     && m.refs == n.refs
                     && m.bodies == n.bodies
             });
+        if unchanged && self.suspended_run.as_ref() == Some(&self.signature()) {
+            next.run = self.suspended_run.clone();
+        }
+        next.suspended_run = None;
         if !unchanged {
+            next.previous = self.placements();
             next.models = models;
             next.run = None
         }
         for (i, m) in next.form.models.iter_mut().enumerate() {
+            if let Some(src) = &self.remote[i] {
+                m.filename = src.name().into();
+                continue;
+            }
             m.filename = Path::new(&v.paths[i])
                 .file_name()
                 .unwrap_or_default()
@@ -348,7 +387,7 @@ impl Stand {
         Ok(())
     }
     pub(super) fn check_direct(&self, p: &Plan, v: &View) -> R<()> {
-        let (t, m) = self.form.prepare(p, v)?;
+        let (t, m) = self.form.prepare(p, v, &self.remote)?;
         if t != self.target
             || m.len() != self.models.len()
             || m.iter().zip(&self.models).any(|(a, b)| {

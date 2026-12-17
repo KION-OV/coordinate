@@ -7,7 +7,24 @@ fn near(a: &Hit, b: &Hit) -> bool {
 }
 impl Stand {
     pub(super) fn signature(&self) -> String {
-        hash(&serde_json::to_vec(&(&self.models, self.rule, &self.classes, self.target)).unwrap())
+        struct Sink(Sha256);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.update(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut sink = std::io::BufWriter::new(Sink(Sha256::new()));
+        serde_json::to_writer(
+            &mut sink,
+            &(&self.models, self.rule, &self.classes, self.target),
+        )
+        .unwrap();
+        sink.flush().unwrap();
+        format!("sha256:{:x}", sink.get_ref().0.clone().finalize())
     }
     #[cfg(test)]
     pub(super) fn run_checks(&mut self, p: &Plan) -> R<()> {
@@ -27,18 +44,23 @@ impl Stand {
             .collect();
         let mut measured = BTreeMap::new();
         let mut count = 0usize;
+        let coverage = index::coverage(&self.models);
+        let partial = index::partial(&self.models);
+        let counts = |h: &Hit| {
+            std::array::from_fn(|i| {
+                coverage
+                    .get(&(h.models[i].clone(), h.pair[i].clone()))
+                    .copied()
+                    .unwrap_or(0)
+            })
+        };
+        let mut uncertain = HashSet::new();
         for i in 0..3 {
             for j in i + 1..3 {
                 let (l, r) = (&self.models[i], &self.models[j]);
                 let models = [l.name.clone(), r.name.clone()];
-                let mut right_bodies: Vec<_> =
-                    r.bodies.iter().map(|b| r.placed(b)).enumerate().collect();
-                right_bodies.sort_by(|a, b| a.1.lo[0].total_cmp(&b.1.lo[0]));
-                let monitored: HashSet<_> = tracked
-                    .iter()
-                    .filter(|(m, _)| m == &models)
-                    .map(|(_, ids)| ids[0].as_str())
-                    .collect();
+                let right_bodies: Vec<_> = r.bodies.iter().map(|b| r.placed(b)).collect();
+                let index = index::Index::new(&right_bodies, &tracked, &models);
                 let accept = |k: &str, n: usize| {
                     self.classes[n].trim().is_empty()
                         || k.eq_ignore_ascii_case(self.classes[n].trim())
@@ -48,23 +70,18 @@ impl Stand {
                         return Err("Prüfung abgebrochen".into());
                     }
                     let a = l.placed(left);
-                    for (bi, right) in &right_bodies {
-                        if !monitored.contains(a.id.as_str()) {
-                            if right.lo[0] >= a.hi[0] + self.rule as f64 {
-                                break;
-                            }
-                            if right.hi[0] <= a.lo[0] - self.rule as f64 {
-                                continue;
-                            }
+                    for bi in index.candidates(&a, self.rule as f64) {
+                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Err("Prüfung abgebrochen".into());
                         }
-
+                        let right = &right_bodies[bi];
                         if !(accept(&a.kind, 0) && accept(&right.kind, 1)
                             || accept(&a.kind, 1) && accept(&right.kind, 0))
                         {
                             continue;
                         }
                         let b = right;
-                        if bounds(&a, b).1 >= self.rule as f64
+                        if bounds(&a, b).1 > self.rule as f64
                             && !tracked.contains(&(models.clone(), [a.id.clone(), b.id.clone()]))
                         {
                             continue;
@@ -72,7 +89,11 @@ impl Stand {
                         count += 1;
                         let pair = [a.id.clone(), b.id.clone()];
                         let (point, gap) = measure(&a, &b);
-                        if gap >= self.rule as f64 - 1e-7 {
+                        let surface = a.open || b.open;
+                        if surface {
+                            uncertain.insert((models.clone(), pair.clone()));
+                        }
+                        if gap >= self.rule as f64 - 1e-7 && !(surface && gap <= 1e-6) {
                             if tracked.contains(&(models.clone(), pair.clone())) {
                                 let v = measured
                                     .entry((models.clone(), pair))
@@ -134,6 +155,7 @@ impl Stand {
             }
         }
         let mut used = HashSet::new();
+        let mut guids: HashSet<_> = self.issues.iter().map(|q| q.guid.clone()).collect();
 
         for g in groups {
             let h = &g[0];
@@ -159,7 +181,7 @@ impl Stand {
                         "{:?}",
                         (&p.bezug.projekt_id, &h.models, &h.pair, h.point)
                     ));
-                    if self.issues.iter().any(|q| q.guid == guid) {
+                    if !guids.insert(guid.clone()) {
                         guid = uuid(&format!("{guid}:{}", h.key))
                     }
                     let title = if p.bezug.beispiel && h.pair[0] == "UZ-04" && k == 0 {
@@ -178,6 +200,7 @@ impl Stand {
             used.insert(index);
             let q = &mut self.issues[index];
             q.rule = Some((self.rule, self.classes.clone()));
+            q.counts = counts(h);
             q.hits = g;
             q.status = if q.closed { "Wieder offen" } else { "Offen" }.into();
             q.closed = false;
@@ -194,7 +217,12 @@ impl Stand {
                 if self.run.as_ref() != Some(&sig) {
                     q.closed = false
                 }
-                q.status = if q.rule != Some((self.rule, self.classes.clone())) {
+                let unverified = uncertain.contains(&(h.models.clone(), h.pair.clone()))
+                    || (0..2).any(|i| partial.contains(&(h.models[i].clone(), h.pair[i].clone())))
+                    || q.counts != counts(h);
+                q.status = if unverified {
+                    "Nicht prüfbar".into()
+                } else if q.rule != Some((self.rule, self.classes.clone())) {
                     "Regel geändert · nicht vergleichbar".into()
                 } else if let Some(gap) = measured.get(&(h.models.clone(), h.pair.clone())) {
                     format!("Abschluss prüfen · {:.2} mm", gap)
@@ -203,12 +231,17 @@ impl Stand {
                 };
             }
         }
-        let active: Vec<_> = used
+        let active: HashSet<_> = used
             .iter()
-            .map(|&i| self.issues[i].hits[0].clone())
+            .map(|&i| {
+                let h = &self.issues[i].hits[0];
+                (h.models.clone(), h.pair.clone())
+            })
             .collect();
         for (k, q) in self.issues.iter_mut().enumerate() {
-            if !used.contains(&k) && active.iter().any(|h| same(h, &q.hits[0])) {
+            if !used.contains(&k)
+                && active.contains(&(q.hits[0].models.clone(), q.hits[0].pair.clone()))
+            {
                 q.status = "Ort erneut zuordnen".into()
             }
             let line = format!(
@@ -238,7 +271,11 @@ impl Stand {
         q.log.push(format!("Getrennt in {}", n.guid));
         self.issues.push(n)
     }
+    #[cfg(test)]
     pub(super) fn exchange(&self, p: &Plan) -> R<Value> {
+        self.exchange_hit(p, 0)
+    }
+    pub(super) fn exchange_hit(&self, p: &Plan, selection: usize) -> R<Value> {
         let r = if p.bezug.beispiel {
             let r = self.request.as_ref().ok_or("PLAN-Auftrag fehlt")?;
             check_request(p, r)?;
@@ -263,7 +300,7 @@ impl Stand {
             return Err("Prüfstand veraltet".into());
         }
         let q = self.issues.get(self.selected).ok_or("Vorgang fehlt")?;
-        let h = &q.hits[0];
+        let h = q.hits.get(selection).ok_or("Trefferauswahl geändert")?;
         if !q.active() || q.note.trim().is_empty() || q.title.trim().is_empty() {
             return Err("Offenen Vorgang mit Rückfrage wählen".into());
         }
@@ -285,7 +322,7 @@ impl Stand {
  "revision":m.revision,"hash":m.hash,"shiftMm":m.shift,"rotationDeg":m.turn as f64*90.+m.angle
  })).collect::<Vec<_>>();
         let hits=q.hits.iter().map(|t|json!({"hitId":t.key,"models":t.models,"objects":t.pair,"pointM":t.point.map(|v|v/1000.),"measurement":t.measurement()})).collect::<Vec<_>>();
-        let payload = json!({"fixtureOnly":p.bezug.beispiel,"guid":q.guid,"subject":q.title,"question":q.note,"assignee":q.owner,"comments":q.comments,"hits":hits,"viewpointM":h.point.map(|v|v/1000.),"zoom":q.zoom,"elevation":q.elevation,"run":self.run,"minimumMm":self.rule,"classes":self.classes,"sources":sources});
+        let payload = json!({"fixtureOnly":p.bezug.beispiel,"selectedHit":h.key,"guid":q.guid,"subject":q.title,"question":q.note,"assignee":q.owner,"comments":q.comments,"hits":hits,"viewpointM":h.point.map(|v|v/1000.),"zoom":q.zoom,"elevation":q.elevation,"run":self.run,"minimumMm":self.rule,"classes":self.classes,"sources":sources});
         let v = json!({"request":r,"result":{"type":"coordination.topicDraft","baseRevision":r["revisionId"],"undoRef":r["operationId"],"automaticApproval":false,"automaticPublication":false,"payload":payload}});
         let v = if p.bezug.beispiel {
             v

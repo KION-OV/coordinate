@@ -30,8 +30,13 @@ pub fn uuid(s: &str) -> String {
         &h[20..32]
     )
 }
+fn is_false(x: &bool) -> bool {
+    !*x
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Body {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub open: bool,
     #[serde(default, skip_serializing_if = "empty_mesh")]
     pub mesh: std::sync::Arc<Vec<crate::geometrie::Face>>,
     pub id: String,
@@ -48,8 +53,8 @@ struct Model {
     hash: String,
     factor: f64,
     refs: [V; 2],
-    bodies: Vec<Body>,
-    skipped: Vec<String>,
+    bodies: Shared<Body>,
+    skipped: Shared<String>,
     shift: V,
     turn: i32,
     #[serde(default, skip_serializing_if = "zero_angle")]
@@ -100,7 +105,7 @@ impl Model {
     }
     fn placed(&self, b: &Body) -> Body {
         if self.angle != 0. || !b.mesh.is_empty() {
-            return crate::geometrie::body(
+            let mut body = crate::geometrie::body(
                 b.id.clone(),
                 b.kind.clone(),
                 crate::geometrie::faces(b)
@@ -108,6 +113,8 @@ impl Model {
                     .map(|t| t.map(|p| self.at(p)))
                     .collect(),
             );
+            body.open = b.open;
+            return body;
         }
         let (a, c) = (self.at(b.lo), self.at(b.hi));
         Body {
@@ -150,6 +157,8 @@ pub struct Issue {
     #[serde(default)]
     pub elevation: bool,
     rule: Option<(u32, [String; 2])>,
+    #[serde(default)]
+    counts: [usize; 2],
     pub guid: String,
     pub title: String,
     pub note: String,
@@ -164,6 +173,12 @@ pub struct Issue {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Stand {
+    #[serde(default)]
+    previous: BTreeMap<String, (String, V, i32, f64)>,
+    #[serde(default)]
+    suspended_run: Option<String>,
+    #[serde(default)]
+    remote: [Option<cde::Source>; 2],
     #[serde(default)]
     pub rules: BTreeMap<String, (u32, [String; 2])>,
     #[serde(default)]
@@ -180,12 +195,16 @@ pub struct Stand {
     rule: u32,
     classes: [String; 2],
     run: Option<String>,
-    issues: Vec<Issue>,
+    issues: Shared<Issue>,
     selected: usize,
     returns: BTreeMap<String, Value>,
 }
 #[derive(Default)]
 pub struct View {
+    registration: Option<(String, TextureHandle)>,
+    cde: cde::Session,
+    author: String,
+    reply: String,
     job: Option<lauf::Job>,
     ai: astra::Client,
     preview: Option<(String, TextureHandle)>,
@@ -276,7 +295,11 @@ fn valid(b: &Body) -> bool {
             .iter()
             .flatten()
             .all(|v| (0..3).all(|i| v[i] >= b.lo[i] && v[i] <= b.hi[i]))
-        && (0..3).all(|i| b.lo[i].abs() < 1e12 && b.hi[i].abs() < 1e12 && b.lo[i] < b.hi[i])
+        && (0..3).all(|i| {
+            b.lo[i].abs() < 1e12
+                && b.hi[i].abs() < 1e12
+                && (b.lo[i] < b.hi[i] || b.open && !b.mesh.is_empty() && b.lo[i] == b.hi[i])
+        })
 }
 fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model> {
     let mut bodies = vec![];
@@ -296,6 +319,7 @@ fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model
         let x = if w.a.x == w.b.x { w.dicke / 2. } else { 0. };
         let y = if w.a.y == w.b.y { w.dicke / 2. } else { 0. };
         bodies.push(Body {
+            open: false,
             mesh: Default::default(),
             id: token,
             kind: "WAND".into(),
@@ -311,8 +335,8 @@ fn plan_model(p: &Plan, target: [V; 2], bases: BTreeMap<String, f64>) -> R<Model
         hash: p.bezug.digest.clone(),
         factor: 1000.,
         refs: target,
-        bodies,
-        skipped,
+        bodies: bodies.into(),
+        skipped: skipped.into(),
         shift: [0.; 3],
         turn: 0,
         angle: 0.,
@@ -437,8 +461,8 @@ impl Stand {
                 hash: l.hash,
                 factor,
                 refs,
-                bodies,
-                skipped,
+                bodies: bodies.into(),
+                skipped: skipped.into(),
                 shift: [0.; 3],
                 turn: 0,
                 angle: 0.,
@@ -449,6 +473,9 @@ impl Stand {
         let next = Self {
             target,
             models,
+            previous: self.placements(),
+            suspended_run: None,
+            remote: Default::default(),
             request: d.request,
             direct: false,
             pending: false,
@@ -506,6 +533,7 @@ impl Stand {
                         )
                     };
                     bodies.push(Body {
+                        open: false,
                         mesh: Default::default(),
                         id,
                         kind: kind.into(),
@@ -532,8 +560,8 @@ impl Stand {
                 hash: hash(&serde_json::to_vec(&bodies).unwrap()),
                 factor: 1.,
                 refs,
-                bodies,
-                skipped: vec![],
+                bodies: bodies.into(),
+                skipped: Default::default(),
                 shift: [0.; 3],
                 turn: 0,
                 angle: 0.,
@@ -572,6 +600,7 @@ impl Stand {
             return Err("Vorstand ohne gültige Vorgänge".into());
         }
         Ok(Self {
+            previous: self.placements(),
             issues: self.issues,
             rules: self.rules,
             form: self.form,
@@ -603,6 +632,9 @@ mod lieferung;
 mod astra;
 impl Hit {
     pub fn measurement(&self) -> String {
+        if self.shapes.iter().any(|b| b.open) {
+            return format!("Flächenabstand {:.3} mm · Volumen offen", self.gap.max(0.));
+        }
         if self.gap < 0. && self.shapes.iter().any(|b| !b.mesh.is_empty()) {
             "Durchdringung · Netzprüfung".into()
         } else if self.gap < 0. {
@@ -614,7 +646,9 @@ impl Hit {
 }
 impl Issue {
     pub fn state(&self) -> &str {
-        if self.closed {
+        if self.active() && self.hits.iter().any(|h| h.shapes.iter().any(|b| b.open)) {
+            "Fläche · Volumen offen"
+        } else if self.closed {
             "Geschlossen"
         } else if self.active() && !self.comments.is_empty() {
             "Rückmeldung"
@@ -636,3 +670,88 @@ impl Stand {
 
 #[path = "lauf.rs"]
 mod lauf;
+
+#[path = "index.rs"]
+mod index;
+
+// Ein Lesezugriff teilt unveränderte Listen mit der Historie.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Shared<T>(std::sync::Arc<Vec<T>>);
+impl<T> Default for Shared<T> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+impl<T> From<Vec<T>> for Shared<T> {
+    fn from(v: Vec<T>) -> Self {
+        Self(v.into())
+    }
+}
+impl<T: PartialEq> PartialEq for Shared<T> {
+    fn eq(&self, b: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &b.0) || self.0 == b.0
+    }
+}
+impl<T> std::ops::Deref for Shared<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
+impl<T: Clone> std::ops::DerefMut for Shared<T> {
+    fn deref_mut(&mut self) -> &mut Vec<T> {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+impl<'a, T> IntoIterator for &'a Shared<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+#[path = "cde.rs"]
+mod cde;
+
+impl Stand {
+    fn accept_bcf(&mut self, bytes: &[u8]) -> R<usize> {
+        let topics = bcf::topics(bytes).map_err(|e| e.to_string())?;
+        let mut updated = self.issues.clone();
+        let mut added = 0;
+        for guid in topics {
+            let q = updated
+                .iter_mut()
+                .find(|q| q.guid == guid)
+                .ok_or_else(|| format!("Unbekanntes BCF-Thema {guid}. Keine Änderung."))?;
+            added += bcf::feedback(bytes, q).map_err(|e| e.to_string())?;
+        }
+        self.issues = updated;
+        Ok(added)
+    }
+}
+
+impl Stand {
+    fn placements(&self) -> BTreeMap<String, (String, V, i32, f64)> {
+        let mut values = self.previous.clone();
+        for m in self
+            .models
+            .iter()
+            .skip(1)
+            .filter(|m| m.confirmed && m.residual(self.target) <= 1.)
+        {
+            values.insert(
+                m.name.clone(),
+                (m.revision.clone(), m.shift, m.turn, m.angle),
+            );
+        }
+        values
+    }
+    fn pending_update(&mut self) {
+        if self.run.is_some() {
+            self.suspended_run = self.run.take()
+        }
+        self.pending = true
+    }
+}

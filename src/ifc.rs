@@ -157,6 +157,7 @@ fn bodies(db: &Db, a: &[String], factor: f64, kind: &str) -> Option<Vec<Body>> {
         for item in list(shape.get(3)?)? {
             let (lo, hi) = solid(db, &item, f)?;
             out.push(Body {
+                open: false,
                 mesh: Default::default(),
                 id: a.first()?.trim_matches('\'').into(),
                 kind: kind.into(),
@@ -256,18 +257,57 @@ pub fn read(
         .filter(|(k, _)| k == "IFCRELVOIDSELEMENT")
         .filter_map(|(_, a)| a.get(4))
         .collect();
+    let mut notes = Vec::new();
+    let mut ids = std::collections::BTreeMap::new();
     let (mut boxes, mut skipped, mut seen) = (vec![], vec![], HashSet::new());
     for (step, (kind, a)) in &db {
         if !a
             .get(6)
             .is_some_and(|x| args(&db, x, "IFCPRODUCTDEFINITIONSHAPE").is_some())
         {
+            let placed = a.get(5).is_some_and(|x| {
+                db.get(x).is_some_and(|(t, _)| {
+                    matches!(
+                        t.as_str(),
+                        "IFCLOCALPLACEMENT" | "IFCGRIDPLACEMENT" | "IFCLINEARPLACEMENT"
+                    )
+                })
+            });
+            if placed
+                || matches!(
+                    kind.as_str(),
+                    "IFCWALL"
+                        | "IFCWALLSTANDARDCASE"
+                        | "IFCBEAM"
+                        | "IFCSLAB"
+                        | "IFCCOLUMN"
+                        | "IFCDUCTSEGMENT"
+                        | "IFCPIPESEGMENT"
+                        | "IFCBUILDINGELEMENTPROXY"
+                        | "IFCELEMENTASSEMBLY"
+                        | "IFCPLATE"
+                        | "IFCMEMBER"
+                        | "IFCWINDOW"
+                        | "IFCDOOR"
+                )
+            {
+                notes.push(format!(
+                    "{kind} {} {step} · keine eigene auflösbare Darstellung",
+                    a[0].trim_matches('\'')
+                ));
+            }
             continue;
         }
         let id = a[0].trim_matches('\'');
         if id.len() != 22 || !seen.insert(id) {
             return Err(format!("Fehlende oder doppelte GlobalId bei {step}"));
         }
+        ids.insert(
+            id,
+            step.trim_start_matches('#')
+                .parse::<u32>()
+                .map_err(|_| "Ungültige STEP-ID")?,
+        );
         if !voids.contains(step) && kind != "IFCOPENINGELEMENT" {
             if let Some(b) = bodies(&db, a, factor, kind) {
                 boxes.extend(b);
@@ -278,28 +318,50 @@ pub fn read(
     }
     if !skipped.is_empty() {
         use ifc_lite_processing::{process, ProcessingRequest};
+        struct Audit(ifc_lite_processing::ProductGeometryAudit);
+        impl ifc_lite_processing::ProcessingSink for Audit {
+            fn product_geometry_audit(&self) -> Option<ifc_lite_processing::ProductGeometryAudit> {
+                Some(self.0.clone())
+            }
+        }
+        let audit = ifc_lite_processing::ProductGeometryAudit::default();
         let model = std::panic::catch_unwind(|| {
-            process(s.as_bytes(), &ProcessingRequest::full_pass(), &mut ())
+            process(
+                s.as_bytes(),
+                &ProcessingRequest::full_pass(),
+                &mut Audit(audit.clone()),
+            )
         })
         .map_err(|_| "Fehler beim Auflösen der IFC-Geometrie")?;
         let world = model.frame.world_mapper();
         let mut meshes = std::collections::BTreeMap::<String, Vec<crate::geometrie::Face>>::new();
         let resolved: HashSet<_> = boxes.iter().map(|b| b.id.clone()).collect();
         for m in model.meshes {
-            let Some((_, fields)) = db.get(&format!("#{}", m.express_id)) else {
+            let Some(raw) = db
+                .get(&format!("#{}", m.express_id))
+                .and_then(|(_, fields)| fields.first())
+            else {
+                notes.push(format!("#{} · Netz ohne zuordenbare Quelle", m.express_id));
                 continue;
             };
-            let Some(raw) = fields.first() else { continue };
             let id = raw.trim_matches('\'').to_string();
             if m.global_id.as_ref().is_some_and(|resolved| resolved != &id) {
                 return Err("Die GlobalId des Netzes weicht von der STEP-Quelle ab.".into());
             }
-            if !seen.contains(id.as_str())
-                || resolved.contains(&id)
-                || m.ifc_type.eq_ignore_ascii_case("IfcOpeningElement")
-            {
+            if !seen.contains(id.as_str()) {
+                notes.push(format!(
+                    "{} {id} · IFC-Netz ohne Produktzuordnung",
+                    m.ifc_type
+                ));
                 continue;
             }
+            if resolved.contains(&id) || m.ifc_type.eq_ignore_ascii_case("IfcOpeningElement") {
+                continue;
+            }
+            if m.indices.len() % 3 != 0 {
+                notes.push(format!("{} {id} · unvollständiges Dreieck", m.ifc_type))
+            }
+
             let v = |index: u32| {
                 world(std::array::from_fn(|i| {
                     m.origin[i] + f64::from(m.positions[index as usize * 3 + i])
@@ -321,15 +383,40 @@ pub fn read(
             let Some(f) = meshes.remove(id) else {
                 return true;
             };
-            if !crate::geometrie::closed(&f) {
+            let (mut parts, dropped) = crate::geometrie::components(id, kind, f);
+            if parts.is_empty() {
                 return true;
             }
-            boxes.push(crate::geometrie::body(id.into(), kind.into(), f));
+            let receipt = audit.require_complete(ids[id]);
+            if let Err(e) = &receipt {
+                notes.push(format!("{kind} {id} · unvollständige Geometrie · {e}"))
+            }
+            if dropped > 0 {
+                notes.push(format!("{kind} {id} · {dropped} entartete Dreiecke"))
+            }
+            for (i, b) in parts.iter_mut().enumerate() {
+                b.open |= receipt.is_err() || dropped > 0;
+                if b.open {
+                    notes.push(format!(
+                        "{kind} {id} · Teil {} nur als Fläche prüfbar",
+                        i + 1
+                    ))
+                }
+            }
+            boxes.extend(parts);
             false
         });
     }
+    for item in &mut skipped {
+        item.push_str(" · kein prüfbarer Körper")
+    }
+    skipped.extend(notes);
     skipped.sort();
-    boxes.sort_by(|a, b| a.id.cmp(&b.id).then(a.lo.partial_cmp(&b.lo).unwrap()));
+    boxes.sort_by(|a, b| {
+        a.id.cmp(&b.id)
+            .then(a.lo.partial_cmp(&b.lo).unwrap())
+            .then(a.hi.partial_cmp(&b.hi).unwrap())
+    });
     let mut origin = None;
     for (_, a) in db
         .values()
@@ -353,4 +440,37 @@ pub fn read(
         project[0].trim_matches('\'').into(),
         origin.ok_or("Weltursprung fehlt")?,
     ))
+}
+
+pub fn read_bytes(
+    bytes: &[u8],
+    refs: &[String; 2],
+) -> Result<(f64, [V; 2], Vec<Body>, Vec<String>, String, V), String> {
+    use std::io::{Cursor, Read};
+    if !bytes.starts_with(b"PK") {
+        return read(
+            std::str::from_utf8(bytes).map_err(|_| "IFC bitte in UTF-8 speichern")?,
+            refs,
+        );
+    }
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let names: Vec<_> = archive
+        .file_names()
+        .filter(|n| n.to_lowercase().ends_with(".ifc"))
+        .map(str::to_owned)
+        .collect();
+    let [name] = names.as_slice() else {
+        return Err("IFCZIP muss genau eine IFC-Datei enthalten.".into());
+    };
+    let mut s = String::new();
+    archive
+        .by_name(name)
+        .map_err(|e| e.to_string())?
+        .take(256_000_001)
+        .read_to_string(&mut s)
+        .map_err(|e| e.to_string())?;
+    if s.len() > 256_000_000 {
+        return Err("IFCZIP überschreitet das Limit nach dem Entpacken.".into());
+    }
+    read(&s, refs)
 }

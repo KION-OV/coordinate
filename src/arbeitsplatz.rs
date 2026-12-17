@@ -92,6 +92,9 @@ impl Stand {
                 );
             }
             let h = &q.hits[0];
+            if q.hits.iter().any(|x| x.shapes.iter().any(|b| b.open)) {
+                return format!("{} · Offene Fläche. Bitte {} auf vollständige Geometrie und den Sollabstand von {} mm prüfen. Eine Volumenkollision ist nicht nachgewiesen.",q.title,h.pair.join(" × "),self.rule);
+            }
             return format!("{} · {} Treffer am selben Bauteilpaar innerhalb von 800 mm. Bitte die Kreuzung {} prüfen und mindestens {} mm Abstand nachweisen.",q.title,q.hits.len(),h.pair.join(" × "),self.rule);
         }
         "Für den geprüften Umfang liegen keine Treffer vor. Auslassungen prüfen.".into()
@@ -142,7 +145,43 @@ impl Stand {
                 "PLAN · {} · {}",
                 p.bezug.projekt_id, p.bezug.digest
             ));
+            ui.collapsing("KIONOV.cde · Fachprüfung", |ui| {
+                if let Err(e) = self.cde_panel(ui, p, v) {
+                    v.msg = e.clone();
+                    ui.colored_label(RED, e);
+                }
+            });
             self.setup(ui, p, v)?;
+            if self.run.is_some() && self.visible(v) {
+                if let Some(focus) = self
+                    .bound
+                    .as_ref()
+                    .and_then(|r| r["focus"].as_array())
+                    .filter(|a| !a.is_empty())
+                {
+                    let matches = self
+                        .issues
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, q)| {
+                            q.active()
+                                && focus
+                                    .iter()
+                                    .all(|id| q.hits[0].pair.iter().any(|key| id == key))
+                        })
+                        .collect::<Vec<_>>();
+                    if matches.is_empty() {
+                        ui.label("Kein offener Vorgang für diese PLAN-Auswahl.");
+                    }
+                    for (i, q) in matches {
+                        if ui.button(format!("PLAN-Fokus · {}", q.title)).clicked() {
+                            self.selected = i;
+                            v.hit = 0;
+                            v.filter.clear()
+                        }
+                    }
+                }
+            }
             file(ui, v);
             if !self.loaded()
                 && self.issues.is_empty()
@@ -162,6 +201,10 @@ impl Stand {
                 v.msg = "Lieferung geladen. Lage neu bestätigen.".into()
             }
         }
+        if !self.visible(v) {
+            ui.colored_label(RED,"CDE-Stand nicht zugänglich. Persönliches Register aktualisieren oder eine neue Lieferung einlesen.");
+            return Ok(());
+        }
         if self.pending || !self.loaded() || v.job.is_some() {
             return Ok(());
         }
@@ -169,12 +212,19 @@ impl Stand {
             "PLAN A / B in mm · {:?} / {:?} · Toleranz 1 mm",
             self.target[0], self.target[1]
         ));
+        let notes: usize = self.models.iter().map(|m| m.skipped.len()).sum();
+        if notes > 0 {
+            ui.colored_label(RED,format!("{notes} Hinweise zum Prüfumfang. Offene Flächen erlauben nur die Abstandsmessung. Einzelheiten unter Quellen."));
+        }
+        ui.collapsing("Lagevorschau · Grundriss und Höhen", |ui| {
+            self.alignment_view(ui, v)
+        });
         let mut invalidate = false;
         for (i, m) in self.models.iter_mut().enumerate() {
             ui.separator();
             ui.label(bold(
                 &format!(
-                    "{} · {} · {} · {} Körper · {} ausgelassen",
+                    "{} · {} · {} · {} Körper · {} Hinweise",
                     m.name,
                     m.revision,
                     if m.factor == 1. { "mm" } else { "m" },
@@ -188,9 +238,15 @@ impl Stand {
                     "{} · {} · Weltursprung {:?} m",
                     m.source, m.hash, m.origin
                 ));
-                for s in &m.skipped {
-                    ui.label(s);
-                }
+                ScrollArea::vertical()
+                    .id_salt(("offen", i))
+                    .max_height(180.)
+                    .show_rows(ui, 20., m.skipped.len(), |ui, range| {
+                        for n in range {
+                            ui.add(Label::new(&m.skipped[n]).truncate())
+                                .on_hover_text(&m.skipped[n]);
+                        }
+                    });
             });
             if i == 0 {
                 continue;
@@ -218,6 +274,19 @@ impl Stand {
                     m.angle = deg - (deg / 90.).round() * 90.;
                     m.confirmed = false;
                     invalidate = true
+                }
+                if let Some((revision, shift, turn, angle)) = self.previous.get(&m.name) {
+                    if ui
+                        .button(format!("Lage aus {revision}"))
+                        .on_hover_text(format!("{shift:?} mm · {}°", *turn as f64 * 90. + angle))
+                        .clicked()
+                    {
+                        m.shift = *shift;
+                        m.turn = *turn;
+                        m.angle = *angle;
+                        m.confirmed = false;
+                        invalidate = true
+                    }
                 }
                 if ui.button("Einpassen").clicked() {
                     m.suggest(self.target);
@@ -259,7 +328,7 @@ impl Stand {
                     .changed()
             }
         });
-        ui.label(txt("0 mm prüft nur positive Überdeckung. Klassen z. B. IFCBEAM und IFCDUCTSEGMENT. Vollkörper und geschlossene IFC-Netze."));
+        ui.label(txt("0 mm prüft positive Überdeckung. Kontakte offener Flächen werden separat als ungeklärt markiert. Klassen z. B. IFCBEAM und IFCDUCTSEGMENT."));
         ui.collapsing("Prüfsätze speichern und auswählen", |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.add(
@@ -393,9 +462,10 @@ impl Stand {
                 }
             });
 
-        let Some(q) = self.issues.get_mut(self.selected) else {
+        let Some(mut item) = self.issues.get(self.selected).cloned() else {
             return Ok(());
         };
+        let q = &mut item;
         band(ui, &q.title);
         ui.label(format!("{} · {}", q.guid, q.state()));
         if !q.active() {
@@ -463,6 +533,26 @@ impl Stand {
                 ))
             }
         });
+        ui.collapsing("Eigene Rückmeldung", |ui| {
+            ui.add(TextEdit::singleline(&mut v.author).hint_text("Name der bearbeitenden Person"));
+            ui.add(TextEdit::multiline(&mut v.reply).hint_text("Kommentar zum Vorgang"));
+            if ui
+                .add_enabled(
+                    !v.author.trim().is_empty()
+                        && !v.author.contains(" · ")
+                        && !v.reply.trim().is_empty(),
+                    Button::new("Kommentar übernehmen"),
+                )
+                .clicked()
+            {
+                let stamp = chrono::Utc::now().to_rfc3339();
+                let line = format!("{} · {stamp} · {}", v.author.trim(), v.reply.trim());
+                q.comments.insert(uuid(&format!("{}:{line}", q.guid)), line);
+                q.log
+                    .push(format!("{stamp} · Kommentar von {}", v.author.trim()));
+                v.reply.clear()
+            }
+        });
         for msg in q.comments.values() {
             ui.label(msg);
         }
@@ -471,6 +561,11 @@ impl Stand {
                 ui.label(line);
             }
         });
+        let h = h.clone();
+        if self.issues[self.selected] != item {
+            self.issues[self.selected] = item;
+        }
+        let q = &self.issues[self.selected];
         band(ui, "Lokaler Austausch");
         ui.label("Neue Datei verwenden. Keine Freigabe und kein Versand.");
         ui.push_id("export", |ui| file(ui, v));
@@ -496,7 +591,7 @@ impl Stand {
                 h.pair.join(" × "),
                 q.log.join(" / ")
             );
-            let data = bcf::export(q, h, &src).map_err(|e| e.to_string())?;
+            let data = bcf::export(q, &h, &src).map_err(|e| e.to_string())?;
             self.current(p, v)?;
             fresh(path, &data)?;
             v.msg = "BCF lokal gespeichert.".into();
@@ -506,7 +601,7 @@ impl Stand {
             .add_enabled(is_bcf, Button::new("Rückmeldung einlesen"))
             .clicked()
         {
-            let n = bcf::feedback(&load(path, 32_000_000)?, q).map_err(|e| e.to_string())?;
+            let n = self.accept_bcf(&load(path, 32_000_000)?)?;
             v.msg = format!("{n} neue Kommentare.");
         }
         if !p.bezug.beispiel && self.bound.is_none() {
@@ -521,7 +616,7 @@ impl Stand {
             .clicked()
         {
             self.current(p, v)?;
-            match self.exchange(p) {
+            match self.exchange_hit(p, v.hit) {
                 Err(e) => {
                     v.msg = e.clone();
                     ui.label(e);
@@ -538,5 +633,107 @@ impl Stand {
             }
         }
         Ok(())
+    }
+}
+impl Stand {
+    fn alignment_view(&self, ui: &mut Ui, v: &mut View) {
+        let key = self
+            .models
+            .iter()
+            .map(|m| format!("{}{:?}{:?}{}{}", m.hash, m.refs, m.shift, m.turn, m.angle))
+            .collect::<String>();
+        if v.registration.as_ref().is_none_or(|(k, _)| *k != key) {
+            let limits: Vec<_> = self
+                .models
+                .iter()
+                .enumerate()
+                .flat_map(|(i, m)| {
+                    m.bodies.iter().map(move |b| {
+                        let mut lo = [f64::INFINITY; 3];
+                        let mut hi = [f64::NEG_INFINITY; 3];
+                        for n in 0..8 {
+                            let p = m.at(std::array::from_fn(|j| {
+                                if n & (1 << j) == 0 {
+                                    b.lo[j]
+                                } else {
+                                    b.hi[j]
+                                }
+                            }));
+                            for j in 0..3 {
+                                lo[j] = lo[j].min(p[j]);
+                                hi[j] = hi[j].max(p[j]);
+                            }
+                        }
+                        (i, lo, hi)
+                    })
+                })
+                .collect();
+            let mut canvas = ColorImage::new([900, 380], PAPER);
+            for (offset, axis) in [(0, 1), (450, 2)] {
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                for p in limits
+                    .iter()
+                    .flat_map(|(_, a, b)| [*a, *b])
+                    .chain(self.models.iter().flat_map(|m| m.refs.map(|p| m.at(p))))
+                {
+                    for j in 0..3 {
+                        lo[j] = lo[j].min(p[j]);
+                        hi[j] = hi[j].max(p[j])
+                    }
+                }
+                let scale =
+                    (416. / (hi[0] - lo[0]).max(1.)).min(348. / (hi[axis] - lo[axis]).max(1.));
+                let project = |p: V| {
+                    (
+                        (225. + scale * (p[0] - (hi[0] + lo[0]) * 0.5)) as usize + offset,
+                        (190. - scale * (p[axis] - (hi[axis] + lo[axis]) * 0.5)) as usize,
+                    )
+                };
+                for &(m, a, b) in &limits {
+                    let (x0, y1) = project(a);
+                    let (x1, y0) = project(b);
+                    let color = [NAVY, TEAL, Color32::from_rgb(195, 114, 20)][m];
+                    for x in x0..=x1 {
+                        canvas[(x, y0)] = color;
+                        canvas[(x, y1)] = color
+                    }
+                    for y in y0..=y1 {
+                        canvas[(x0, y)] = color;
+                        canvas[(x1, y)] = color
+                    }
+                }
+                for (i, m) in self.models.iter().enumerate() {
+                    for p in m.refs {
+                        let (x, y) = project(m.at(p));
+                        let color = [NAVY, TEAL, Color32::from_rgb(195, 114, 20)][i];
+                        let radius = 8 - 2 * i;
+                        for d in 0..=radius * 2 {
+                            canvas[(x + d - radius, y)] = color;
+                            canvas[(x, y + d - radius)] = color;
+                        }
+                    }
+                }
+            }
+            v.registration = Some((
+                key,
+                ui.ctx()
+                    .load_texture("Lagebezug", canvas, TextureOptions::LINEAR),
+            ));
+        }
+        ui.label("XY links · XZ rechts · Hüllkonturen und Kontrollpunkte. Die Prüfung verwendet die Körper.");
+        let width = ui.available_width().min(900.);
+        ui.image((
+            v.registration.as_ref().unwrap().1.id(),
+            vec2(width, width * 380. / 900.),
+        ));
+        ui.horizontal_wrapped(|ui| {
+            for (i, m) in self.models.iter().enumerate() {
+                ui.colored_label(
+                    [NAVY, TEAL, Color32::from_rgb(174, 100, 15)][i],
+                    format!("{} · {:.2} mm", m.name, m.residual(self.target)),
+                );
+            }
+        });
     }
 }

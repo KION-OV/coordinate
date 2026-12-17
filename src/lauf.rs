@@ -20,6 +20,7 @@ impl Stand {
         let mut copy = self.clone();
         let p = p.clone();
         let paths = v.paths.clone();
+        let access = v.cde.access();
         let delivery = v.delivery.clone();
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -29,11 +30,12 @@ impl Stand {
             .stack_size(12 * 1024 * 1024)
             .spawn(move || {
                 let result = (|| {
-                    let src = View {
+                    let mut src = View {
                         paths,
                         delivery,
                         ..Default::default()
                     };
+                    src.set_access(access);
                     if import {
                         copy.read_form(&p, &src)?
                     } else {
@@ -100,7 +102,11 @@ impl Stand {
         }
         self.live_plan(p)?;
         if self.direct {
-            for path in &v.paths {
+            self.cde_check(p, v)?;
+            for (i, path) in v.paths.iter().enumerate() {
+                if self.remote[i].is_some() {
+                    continue;
+                }
                 let h = hash(&load(Path::new(path.trim()), 256_000_000)?);
                 if !self.models.iter().skip(1).any(|m| m.hash == h) {
                     return Err("IFC während der Prüfung geändert.".into());

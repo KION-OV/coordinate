@@ -746,6 +746,10 @@ impl App {
         ui.set_width(ui.available_width());
         ui.label(RichText::new("AUSWAHL").font(sem(11.5)).color(SUB));
         let federation = self.seite == Seite::Federation;
+        if federation && !self.stand.koord.visible(&self.koord_view) {
+            ui.label("Die CDE-Fachstände erfordern eine persönliche Anmeldung und ein aktuelles Register.");
+            return;
+        }
         let demo = self.plan.bezug.beispiel && self.seite == Seite::Arbeit;
         if federation {
             ui.label(self.stand.koord.selection());
