@@ -71,8 +71,11 @@ fn hosts(p: &Plan) -> BTreeMap<&str, String> {
     for f in &p.volumes.footings.items {
         list.insert(f.id.as_str(), format!("Fundament · {}", f.label));
     }
+    for d in &p.volumes.ceilings {
+        list.insert(&d.key, d.label());
+    }
     for item in &p.volumes.furniture {
-        list.insert(item.id.as_str(), "Möbel · Detail offen".into());
+        list.insert(item.id.as_str(), "Möbel".into());
     }
     for t in &p.volumes.turns {
         list.insert(t.id.as_str(), "Podesttreppe".into());

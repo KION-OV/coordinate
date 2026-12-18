@@ -259,6 +259,8 @@ pub fn read(
         .filter_map(|(_, a)| a.get(4))
         .collect();
     let mut notes = Vec::new();
+    let fingerprint = std::sync::OnceLock::new();
+    let mut source_ids = HashMap::new();
     let mut ids = std::collections::BTreeMap::new();
     let (mut boxes, mut skipped, mut seen) = (vec![], vec![], HashSet::new());
     for (step, (kind, a)) in &db {
@@ -292,6 +294,12 @@ pub fn read(
                         | "IFCRAILING"
                         | "IFCSTAIRFLIGHT"
                         | "IFCSTAIR"
+                        | "IFCFURNITURE"
+                        | "IFCFURNISHINGELEMENT"
+                        | "IFCSYSTEMFURNITUREELEMENT"
+                        | "IFCBUILDINGELEMENTPART"
+                        | "IFCSANITARYTERMINAL"
+                        | "IFCELECTRICAPPLIANCE"
                         | "IFCCOVERING"
                         | "IFCROOF"
                         | "IFCDOOR"
@@ -299,23 +307,40 @@ pub fn read(
             {
                 notes.push(format!(
                     "{kind} {} {step} · keine eigene auflösbare Darstellung",
-                    a[0].trim_matches('\'')
+                    a.first()
+                        .map(String::as_str)
+                        .unwrap_or_default()
+                        .trim_matches('\'')
                 ));
             }
             continue;
         }
-        let id = a[0].trim_matches('\'');
-        if id.len() != 22 || !seen.insert(id) {
-            return Err(format!("Fehlende oder doppelte GlobalId bei {step}"));
+        let raw = a[0].trim_matches(char::from(39));
+        let express = step
+            .trim_start_matches('#')
+            .parse::<u32>()
+            .map_err(|_| "Ungültige STEP-ID")?;
+        let id = if raw.len() == 22
+            && raw
+                .bytes()
+                .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'$'))
+        {
+            raw.to_string()
+        } else {
+            let digest = fingerprint.get_or_init(|| crate::koord::hash(s.as_bytes()));
+            let local = format!("local:{digest}/{step}");
+            notes.push(format!("Prüfumfang · {kind} {local} · GlobalId fehlt oder ungültig, nur lokaler Dateibezug"));
+            local
+        };
+        if !seen.insert(id.clone()) || source_ids.insert(express, id.clone()).is_some() {
+            return Err(format!("Doppelte GlobalId oder STEP-Kennung bei {step}"));
         }
-        ids.insert(
-            id,
-            step.trim_start_matches('#')
-                .parse::<u32>()
-                .map_err(|_| "Ungültige STEP-ID")?,
-        );
+        ids.insert(id.clone(), express);
         if !voids.contains(step) && kind != "IFCOPENINGELEMENT" {
-            if let Some(b) = bodies(&db, a, factor, kind) {
+            if let Some(mut b) = bodies(&db, a, factor, kind) {
+                for part in &mut b {
+                    part.id = id.clone();
+                }
                 boxes.extend(b);
                 continue;
             }
@@ -354,13 +379,13 @@ pub fn read(
             if m.global_id.as_ref().is_some_and(|resolved| resolved != &id) {
                 return Err("Die GlobalId des Netzes weicht von der STEP-Quelle ab.".into());
             }
-            if !seen.contains(id.as_str()) {
+            let Some(id) = source_ids.get(&m.express_id).cloned() else {
                 notes.push(format!(
                     "{} {id} · IFC-Netz ohne Produktzuordnung",
                     m.ifc_type
                 ));
                 continue;
-            }
+            };
             if resolved.contains(&id) || m.ifc_type.eq_ignore_ascii_case("IfcOpeningElement") {
                 continue;
             }

@@ -242,88 +242,91 @@ impl Stand {
                 14.,
             ));
             if i == 0 && !p.bezug.beispiel {
-                ui.collapsing("Freie PLAN-Baukörper · Höhen und Aussparungen", |ui| {
-                    for row in p.volumes.inventory(m) {
-                        let id = row["id"].as_str().unwrap_or_default();
-                        let classes = row["classes"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .filter_map(Value::as_str)
-                            .collect::<Vec<_>>()
-                            .join(", ");
-                        ui.push_id(id, |ui| {
-                            ui.collapsing(
-                                format!(
-                                    "{} · {}",
-                                    row["name"].as_str().unwrap_or_default(),
-                                    if classes.is_empty() {
-                                        "ungeprüft"
-                                    } else {
-                                        &classes
-                                    }
-                                ),
-                                |ui| {
-                                    ui.label(format!(
-                                        "{id} · {}",
-                                        row["reference"].as_str().unwrap_or_default()
-                                    ));
-                                    if let Some(keys) =
-                                        row["cuts"].as_array().filter(|v| !v.is_empty())
-                                    {
+                ui.collapsing(
+                    "PLAN-Baukörper, Möbel und Decken · Höhen und Aussparungen",
+                    |ui| {
+                        for row in p.volumes.inventory(m) {
+                            let id = row["id"].as_str().unwrap_or_default();
+                            let classes = row["classes"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            ui.push_id(id, |ui| {
+                                ui.collapsing(
+                                    format!(
+                                        "{} · {}",
+                                        row["name"].as_str().unwrap_or_default(),
+                                        if classes.is_empty() {
+                                            "ungeprüft"
+                                        } else {
+                                            &classes
+                                        }
+                                    ),
+                                    |ui| {
                                         ui.label(format!(
-                                            "Aussparungen · {}",
-                                            keys.iter()
-                                                .filter_map(Value::as_str)
-                                                .collect::<Vec<_>>()
-                                                .join(", ")
+                                            "{id} · {}",
+                                            row["reference"].as_str().unwrap_or_default()
                                         ));
-                                    }
-                                    for kind in row["classes"]
-                                        .as_array()
-                                        .unwrap()
-                                        .iter()
-                                        .filter_map(Value::as_str)
-                                    {
-                                        let parts = m
-                                            .bodies
+                                        if let Some(keys) =
+                                            row["cuts"].as_array().filter(|v| !v.is_empty())
+                                        {
+                                            ui.label(format!(
+                                                "Aussparungen · {}",
+                                                keys.iter()
+                                                    .filter_map(Value::as_str)
+                                                    .collect::<Vec<_>>()
+                                                    .join(", ")
+                                            ));
+                                        }
+                                        for kind in row["classes"]
+                                            .as_array()
+                                            .unwrap()
                                             .iter()
-                                            .filter(|b| {
-                                                b.id == id
-                                                    && b.kind == kind
-                                                    && b.manual_key().is_none()
-                                            })
-                                            .cloned()
-                                            .collect::<Vec<_>>();
-                                        let lo = parts
+                                            .filter_map(Value::as_str)
+                                        {
+                                            let parts = m
+                                                .bodies
+                                                .iter()
+                                                .filter(|b| {
+                                                    b.id == id
+                                                        && b.kind == kind
+                                                        && b.manual_key().is_none()
+                                                })
+                                                .cloned()
+                                                .collect::<Vec<_>>();
+                                            let lo = parts
+                                                .iter()
+                                                .map(|b| b.lo[2])
+                                                .fold(f64::INFINITY, f64::min);
+                                            let hi = parts
+                                                .iter()
+                                                .map(|b| b.hi[2])
+                                                .fold(f64::NEG_INFINITY, f64::max);
+                                            ui.label(format!(
+                                                "{kind} · Z {:+.3} bis {:+.3} m",
+                                                lo / 1000.,
+                                                hi / 1000.
+                                            ));
+                                            ergaenzung::preview(ui, &parts, 1);
+                                            ergaenzung::preview(ui, &parts, 2);
+                                        }
+                                        for msg in row["unchecked"]
+                                            .as_array()
+                                            .unwrap()
                                             .iter()
-                                            .map(|b| b.lo[2])
-                                            .fold(f64::INFINITY, f64::min);
-                                        let hi = parts
-                                            .iter()
-                                            .map(|b| b.hi[2])
-                                            .fold(f64::NEG_INFINITY, f64::max);
-                                        ui.label(format!(
-                                            "{kind} · Z {:+.3} bis {:+.3} m",
-                                            lo / 1000.,
-                                            hi / 1000.
-                                        ));
-                                        ergaenzung::preview(ui, &parts, 1);
-                                        ergaenzung::preview(ui, &parts, 2);
-                                    }
-                                    for msg in row["unchecked"]
-                                        .as_array()
-                                        .unwrap()
-                                        .iter()
-                                        .filter_map(Value::as_str)
-                                    {
-                                        ui.colored_label(RED, msg);
-                                    }
-                                },
-                            );
-                        });
-                    }
-                });
+                                            .filter_map(Value::as_str)
+                                        {
+                                            ui.colored_label(RED, msg);
+                                        }
+                                    },
+                                );
+                            });
+                        }
+                    },
+                );
             }
             ui.collapsing(format!("Quellen und offene Geometrie · {}", m.name), |ui| {
                 ui.label(format!(
@@ -491,6 +494,7 @@ impl Stand {
             ui.colored_label(RED, "Prüfung gesperrt. Beide Bezüge prüfen und bestätigen.");
             return Ok(());
         }
+        self.mapping_ui(ui, v);
         if primary(ui, "Prüfen und Treffer gruppieren").clicked() {
             self.start(p, v, false)?;
             return Ok(());
@@ -520,6 +524,13 @@ impl Stand {
             }
         });
         let active: Vec<_> = self.issues.iter().filter(|q| q.active()).collect();
+        if self
+            .models
+            .iter()
+            .any(|m| !m.skipped.is_empty() || m.bodies.iter().any(|b| b.open))
+        {
+            ui.colored_label(RED,"Teilprüfung · Hinweise und offene Geometrie in den Quellen prüfen. Null Treffer belegen keine Kollisionsfreiheit.");
+        }
         band(
             ui,
             &format!(
@@ -602,6 +613,15 @@ impl Stand {
         };
         let q = &mut item;
         band(ui, &q.title);
+        if let Some(line) = q
+            .log
+            .iter()
+            .rev()
+            .find(|line| line.contains(" · Zuordnung "))
+        {
+            ui.label(line);
+            ui.label(format!("Geprüfter Bezug · {}", q.lookup().join(" × ")));
+        }
         if let Some([a, b]) = q.plan_z {
             ui.label(format!("PLAN · Bauteil Z {a:.2} bis {b:.2} mm"));
         }
@@ -642,7 +662,15 @@ impl Stand {
                 "Treppenlauf" | "Podesttreppe" => {
                     "Treppengeometrie nach PLAN. Zusätzliche Aufbauten siehe Prüfumfang."
                 }
-                "Kellerplatte"
+                "Mehrschichtdecke" if h.pair[0].starts_with("local:") => {
+                    "Lokaler Projektbezug über decke/id. Kein PLAN-Token."
+                }
+                "Podestfläche"
+                | "Möbel"
+                | "Gaube"
+                | "Dachfenster"
+                | "Mehrschichtdecke"
+                | "Kellerplatte"
                 | "Kellerwand"
                 | "Giebel und Dachrand"
                 | "Fundament"

@@ -3,13 +3,13 @@ use super::*;
 use glam::DVec2 as P;
 type Face = crate::geometrie::Face;
 const EPS: f64 = 1e-8;
-fn xy(p: &Pt) -> P {
+pub(super) fn xy(p: &Pt) -> P {
     P::new(p.x, p.y)
 }
-fn xyz(p: P, h: f64) -> V {
+pub(super) fn xyz(p: P, h: f64) -> V {
     [p.x * 1000., p.y * 1000., h * 1000.]
 }
-fn edges(p: &[P]) -> impl Iterator<Item = (P, P)> + '_ {
+pub(super) fn edges(p: &[P]) -> impl Iterator<Item = (P, P)> + '_ {
     p.iter().copied().zip(p.iter().copied().cycle().skip(1))
 }
 fn on(a: P, b: P, x: P) -> bool {
@@ -24,7 +24,7 @@ fn meet(a: P, b: P, x: P, y: P) -> bool {
         || on(x, y, b)
         || (side(a, b, x) * side(a, b, y) < 0. && side(x, y, a) * side(x, y, b) < 0.)
 }
-fn inside(poly: &[P], p: P) -> bool {
+pub(super) fn inside(poly: &[P], p: P) -> bool {
     let mut yes = false;
     for (a, b) in edges(poly) {
         if on(a, b, p) {
@@ -36,19 +36,19 @@ fn inside(poly: &[P], p: P) -> bool {
     }
     yes
 }
-fn intersect(a: &[P], b: &[P]) -> bool {
+pub(super) fn intersect(a: &[P], b: &[P]) -> bool {
     edges(a).any(|(x, y)| edges(b).any(|(p, q)| meet(x, y, p, q)))
 }
-fn contains(outer: &[P], inner: &[P]) -> bool {
+pub(super) fn contains(outer: &[P], inner: &[P]) -> bool {
     !intersect(outer, inner) && inside(outer, inner[0])
 }
-fn signed_area(r: &[P]) -> f64 {
+pub(super) fn signed_area(r: &[P]) -> f64 {
     edges(r)
         .map(|(a, b)| (a - r[0]).perp_dot(b - r[0]))
         .sum::<f64>()
         * 0.5
 }
-fn check(r: &[P]) -> R<()> {
+pub(super) fn check(r: &[P]) -> R<()> {
     if !(3..=128).contains(&r.len()) || signed_area(r).abs() < EPS {
         return Err("Umriss unvollständig".into());
     }
@@ -307,7 +307,13 @@ fn format_2_keller_giebel_und_fundament() -> R<()> {
         "levels":[[]],"other":[{"slot":"storey/0","kind":"BUILDINGSTOREY","token":"eg"},{"slot":"slab/0","kind":"SLAB","token":"floor"},{"slot":"roof-slab","kind":"SLAB","token":"ceiling"}],
         "book":{"meta":{"uid":"TEST","revision":"R1","project":"Probekörper"},
         "house":{"active":0,"levels":[{"clear":2.7,"plate":plate}],"roof":plate},
-        "volumes":{"bodies":[
+        "decken":{"liste":{"7":{"id":7,"ebene":0,"unterkante":1.0,"kontur":outline,
+        "typ":{"schichten":[{"stoff":"Beton","dicke":0.2},{"stoff":"Belag","dicke":0.05}]},
+        "gefaelle":[{"schicht":0,"tiefpunkt":{"x":0.,"y":0.},"richtung":{"x":1.,"y":0.},"neigung":0.01}],
+        "oeffnungen":[{"kontur":rect(1.,1.,3.,3.),"schichten":[0]}],
+        "raender":[{"kante":0,"schicht":1,"art":{"art":"ruecksprung","abstand":0.1}}]}}},
+        "volumes":{"furniture":[{"id":"T1","family":"coffee","level":"eg","centre":{"x":3.0,"y":2.0},"angle":0.0,"size":[2.,1.,1.],"offset":0.0}],
+        "bodies":[
             {"id":"UG1","label":"Keller","kind":"basement","z":-3.0,"depth":0.25,"wall":0.24,"clear":2.5,"ring":outline,"cuts":cut("hole1")},
             {"id":"DA1","label":"Dach","kind":"roof","level":"eg","z":3.2,"depth":0.2,"angle":0.0,"ridge":0.5,"pitch":30.0,"gable":0.3,"ring":rect(-1.,-1.,7.,5.),"cuts":cut("hole2")}
         ],"footings":{"items":[{"id":"SF1","label":"Streifen","form":"strip","base":{"kind":"floor","key":"floor"},"width":0.5,"depth":0.6,"drop":0.1,"a":{"x":0.0,"y":0.0},"b":{"x":4.0,"y":0.0},"steps":[{"at":2.0,"depth":0.8}]}]}}
@@ -362,6 +368,47 @@ CREATE TABLE revisions (number INTEGER PRIMARY KEY, parent TEXT NOT NULL, conten
             [x + 0.02, y + 0.02, z + 0.02],
         )
     };
+    let table: Vec<_> = m.bodies.iter().filter(|b| b.id == "T1").collect();
+    assert_eq!(table.len(), 5);
+    let clearance = table
+        .iter()
+        .map(|b| measure(b, &probe(3., 2., 0.845)).1)
+        .fold(f64::INFINITY, f64::min);
+    assert!((clearance - 50.).abs() < 1e-6);
+    assert!(table
+        .iter()
+        .any(|b| measure(b, &probe(3., 2., 0.94)).1 < 0.));
+    let deck: Vec<_> = m
+        .bodies
+        .iter()
+        .filter(|b| b.id == "local:TEST/decke/7")
+        .collect();
+    assert_eq!(deck.len(), 2);
+    assert!((deck[1].hi[2] - 1310.).abs() < 1e-6);
+    assert_eq!(deck[1].lo[1], 100.);
+    assert!(measure(deck[0], &probe(2., 2., 1.1)).1 > 900.);
+    assert!(measure(deck[1], &probe(2., 2., 1.23)).1 < 0.);
+    let mut broken = p.clone();
+    broken.volumes.furniture[0].level = "entfallen".into();
+    let mut fix = form.clone();
+    assert!(fix
+        .plan(&broken, target, &BTreeMap::new())?
+        .skipped
+        .iter()
+        .any(|e| e.contains("T1")));
+    fix.bindings
+        .insert("T1".into(), ("eg".into(), p.bezug.digest.clone()));
+    let fix: Form = serde_json::from_value(serde_json::to_value(fix).unwrap()).unwrap();
+    assert_eq!(
+        fix.plan(&broken, target, &BTreeMap::new())?.bodies,
+        m.bodies
+    );
+    broken.bezug.digest.push('2');
+    assert!(!fix
+        .plan(&broken, target, &BTreeMap::new())?
+        .bodies
+        .iter()
+        .any(|b| b.id == "T1"));
     let basement = at("BASEMENTWALL");
     assert_eq!(basement.id, "UG1");
     assert_eq!(basement.lo[2], -3000.);

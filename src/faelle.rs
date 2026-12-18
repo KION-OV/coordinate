@@ -87,6 +87,10 @@ fn ifc_platzierung() {
     c.lo[2] = b[0].hi[2];
     c.hi[2] += 100.;
     assert_eq!(measure(&c, &b[0]).1, 0.);
+    let furniture = IFC.replace("IFCBEAM('1234567890123456789012'", "IFCFURNITURE($");
+    let (_, _, parts, notes, ..) = ifc::read(&furniture, &["#9".into(), "#10".into()]).unwrap();
+    assert!(parts[0].id.starts_with("local:") && parts[0].id.ends_with("/#11"));
+    assert!(notes.iter().any(|s| s.contains("GlobalId")));
     let round = IFC.replace(
         "IFCRECTANGLEPROFILEDEF(.AREA.,$,$,0.2,0.5)",
         "IFCCIRCLEPROFILEDEF(.AREA.,$,$,0.1)",

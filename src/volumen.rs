@@ -16,13 +16,21 @@ pub(crate) struct Volumes {
     pub footings: fundament::Set,
     #[serde(default)]
     pub furniture: Vec<Piece>,
+    #[serde(skip)]
+    pub ceilings: Vec<Decke>,
+    #[serde(default)]
+    pub forms: BTreeMap<u32, Value>,
     #[serde(flatten)]
     additional: BTreeMap<String, Value>,
 }
-#[derive(Clone, Deserialize)]
-pub(crate) struct Piece {
-    pub id: String,
-}
+#[path = "moebel.rs"]
+mod moebel;
+pub(crate) use moebel::Piece;
+#[path = "dachausbau.rs"]
+mod dachausbau;
+#[path = "decke.rs"]
+mod decke;
+pub(crate) use decke::Decke;
 #[derive(Clone, Deserialize)]
 pub(crate) struct Free {
     pub id: String,
@@ -96,22 +104,34 @@ impl Volumes {
             return Err("Mehrere Dachabschlüsse an derselben Dachplatte".into());
         }
         for item in &self.furniture {
-            m.skipped.push(format!(
-                "{} · Möbeldetail ohne ausgewertete Teilgeometrie, ungeprüft",
-                item.id
-            ));
+            match item.geometry(p, form) {
+                Ok(parts) => m.bodies.extend(parts),
+                Err(e) => m
+                    .skipped
+                    .push(format!("{} · Möbel ungeprüft · {e}", item.id)),
+            }
+        }
+        for d in &self.ceilings {
+            match d.geometry(p, form) {
+                Ok(parts) => m.bodies.extend(parts),
+                Err(e) => m
+                    .skipped
+                    .push(format!("{} · BIM-12 ungeprüft · {e}", d.key)),
+            }
+        }
+        for id in self.forms.keys() {
+            if !p
+                .teile
+                .iter()
+                .any(|w| w.art == "Wand" && w.local == Some(*id))
+            {
+                m.skipped
+                    .push(format!("BIM-10 · Wand #{id} fehlt, Profil ungeprüft"));
+            }
         }
         for (kind, value) in &self.additional {
             if kind == "fit" {
-                for (field, title) in [
-                    ("attic", "Dachausbau"),
-                    ("landing", "Podestfläche"),
-                    ("layers", "Ausbauschichten"),
-                ] {
-                    if !value[field].is_null() {
-                        m.skipped.push(format!("Prüfumfang · {title} ohne selbstständigen Objektbezug, nicht separat geprüft"))
-                    }
-                }
+                dachausbau::add(self, p, form, m, value);
             } else if !value.is_null() && value != &json!([]) && value != &json!({}) {
                 m.skipped.push(format!(
                     "PLAN · {kind} · zusätzliche Geometrie nicht ausgewertet"
@@ -670,7 +690,10 @@ impl Volumes {
             }
         }
         for item in &self.furniture {
-            add(&item.id, "Möbel", "Detailgeometrie ungeprüft", vec![])
+            add(&item.id, "Möbel", &item.level, vec![])
+        }
+        for d in &self.ceilings {
+            add(&d.key, "BIM-12", &d.label(), vec![])
         }
         rows
     }

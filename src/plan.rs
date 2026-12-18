@@ -63,10 +63,17 @@ struct Header {
 #[derive(Deserialize)]
 struct Book {
     #[serde(default)]
+    decken: Decks,
+    #[serde(default)]
     volumes: crate::koord::volumen::Volumes,
     meta: Meta,
     #[serde(default)]
     house: Option<Haus>,
+}
+#[derive(Deserialize, Default)]
+struct Decks {
+    #[serde(default)]
+    liste: std::collections::BTreeMap<u32, crate::koord::volumen::Decke>,
 }
 #[derive(Deserialize)]
 struct Meta {
@@ -200,7 +207,7 @@ impl Plan {
     }
     pub fn oeffnen(path: &Path, stop: &AtomicBool) -> Result<Self, String> {
         let (bild, rev) = kplan::load(path, stop)?;
-        let h: Header = serde_json::from_slice(&bild.project)
+        let mut h: Header = serde_json::from_slice(&bild.project)
             .map_err(|e| format!("Projektkopf unbekannt. {e}"))?;
         let n = h.levels.len();
         if !(1..=512).contains(&n) || h.book.meta.uid.trim().is_empty() {
@@ -244,6 +251,29 @@ impl Plan {
                 .chain(bild.rows.keys().map(String::as_str)),
         )?;
         let mut bau = Bau::read(&h, &bild)?;
+        let mut local_keys = Vec::new();
+        for (index, mut d) in std::mem::take(&mut h.book.decken.liste) {
+            let slot = format!("decke/{}", d.id);
+            if d.id == 0 || index != d.id {
+                return Err(format!("Widersprüchliche Deckenkennung · {slot}"));
+            }
+            d.key = match h.other.iter().find(|e| e.slot == slot) {
+                Some(e) if e.kind == "SLAB" => e.token.clone(),
+                Some(_) => return Err(format!("Falsche Objektart · {slot}")),
+                None => {
+                    let key = format!("local:{}/{slot}", h.book.meta.uid);
+                    if bild.rows.contains_key(&key) || h.other.iter().any(|e| e.token == key) {
+                        return Err(format!("Mehrdeutige lokale Referenz · {slot}"));
+                    }
+                    local_keys.push(key.clone());
+                    key
+                }
+            };
+            h.book.volumes.ceilings.push(d);
+        }
+        h.book
+            .volumes
+            .identities(local_keys.iter().map(String::as_str))?;
         let mut teile = Vec::with_capacity(bild.rows.len());
         for (token, row) in &bild.rows {
             if stop.load(Ordering::Relaxed) {
@@ -278,6 +308,7 @@ impl Plan {
                     row.host.as_deref().unwrap(),
                     &h.book.meta.uid,
                     &wall.payload,
+                    h.book.volumes.forms.contains_key(&wall.local),
                 )?;
                 if wall.floor != row.floor || wall.class != "WALL" || wall.local != e.host {
                     return Err(format!("Widersprüchliche Wand für {token}."));

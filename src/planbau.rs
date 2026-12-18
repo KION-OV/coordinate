@@ -3,8 +3,8 @@ use super::*;
 use std::collections::{BTreeMap, HashSet};
 #[derive(Deserialize)]
 pub(super) struct Entry {
-    slot: String,
-    kind: String,
+    pub(super) slot: String,
+    pub(super) kind: String,
     pub(super) token: String,
 }
 #[derive(Deserialize)]
@@ -230,6 +230,7 @@ impl Bau {
         host: &str,
         project: &str,
         wall: &[u8],
+        profile: bool,
     ) -> Result<(), String> {
         let w = serde_json::from_slice::<Teil>(wall)
             .map_err(|e| e.to_string())?
@@ -275,7 +276,10 @@ impl Bau {
         {
             return Err(bad());
         }
-        if a.min(b) < -1e-7 || a.max(b) > l + 1e-7 || sill < 0. || sill + e.height > w.height + 1e-7
+        if a.min(b) < -1e-7
+            || a.max(b) > l + 1e-7
+            || sill < 0.
+            || (!profile && sill + e.height > w.height + 1e-7)
         {
             return Err(bad());
         }
@@ -285,7 +289,11 @@ impl Bau {
                 a.min(b).max(0.),
                 a.max(b).min(l),
                 sill,
-                (sill + e.height).min(w.height),
+                if profile {
+                    sill + e.height
+                } else {
+                    (sill + e.height).min(w.height)
+                },
             ],
         );
         Ok(())

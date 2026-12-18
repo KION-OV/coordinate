@@ -54,7 +54,7 @@ impl Stand {
         let tracked: HashSet<_> = self
             .issues
             .iter()
-            .map(|q| (q.hits[0].models.clone(), q.hits[0].pair.clone()))
+            .map(|q| (q.hits[0].models.clone(), q.lookup().clone()))
             .collect();
         let mut measured = BTreeMap::new();
         let mut count = 0usize;
@@ -153,7 +153,7 @@ impl Stand {
         for (i, q) in self.issues.iter().enumerate() {
             let h = &q.hits[0];
             history
-                .entry((h.models.clone(), h.pair.clone()))
+                .entry((h.models.clone(), q.lookup().clone()))
                 .or_default()
                 .push(i)
         }
@@ -198,7 +198,13 @@ impl Stand {
                 .into_iter()
                 .flatten()
                 .copied()
-                .filter(|k| !used.contains(k) && self.issues[*k].hits.iter().any(|x| near(x, h)))
+                .filter(|k| {
+                    !used.contains(k)
+                        && self.issues[*k]
+                            .hits
+                            .iter()
+                            .any(|x| x.role() == h.role() && dist(x.point, h.point) <= 800.)
+                })
                 .min_by(|a, b| {
                     let d = |k: usize| {
                         self.issues[k]
@@ -243,6 +249,15 @@ impl Stand {
             let q = &mut self.issues[index];
             q.rule = Some((self.rule, self.classes.clone()));
             q.counts = counts(h);
+            if q.replacement.take().is_some() {
+                let old = q.hits[0].pair.join(" × ");
+                q.title = q.title.replace(&old, &h.pair.join(" × "));
+                q.log.push(format!(
+                    "Neuer Treffer · {} · {}",
+                    h.pair.join(" × "),
+                    h.measurement()
+                ));
+            }
             q.hits = g;
             q.status = if q.closed { "Wieder offen" } else { "Offen" }.into();
             q.closed = false;
@@ -259,16 +274,19 @@ impl Stand {
                 if self.run.as_ref() != Some(&sig) {
                     q.closed = false
                 }
-                let unverified = uncertain.contains(&(h.models.clone(), h.pair.clone()))
-                    || (0..2).any(|i| partial.contains(&(h.models[i].clone(), h.pair[i].clone())))
-                    || q.counts != counts(h);
+                let pair = q.lookup().clone();
+                let mut current = h.clone();
+                current.pair = pair.clone();
+                let unverified = uncertain.contains(&(h.models.clone(), pair.clone()))
+                    || (0..2).any(|i| partial.contains(&(h.models[i].clone(), pair[i].clone())))
+                    || q.counts != counts(&current);
                 q.status = if unverified {
                     "Nicht prüfbar".into()
                 } else if q.rule != Some((self.rule, self.classes.clone())) {
                     "Regel geändert · nicht vergleichbar".into()
                 } else if let Some(gap) = measured.get(&(
                     h.models.clone(),
-                    h.pair.clone(),
+                    pair.clone(),
                     if h.models[0] == "PLAN" {
                         h.shapes[0].category()
                     } else {
@@ -292,7 +310,7 @@ impl Stand {
             if !used.contains(&k)
                 && active.contains(&(
                     q.hits[0].models.clone(),
-                    q.hits[0].pair.clone(),
+                    q.lookup().clone(),
                     q.hits[0].role().to_owned(),
                 ))
             {
@@ -300,12 +318,12 @@ impl Stand {
             }
             let h = &q.hits[0];
             if h.models[0] == "PLAN" {
-                if let Some(&next) = plan_z.get(&(h.pair[0].as_str(), h.shapes[0].category())) {
+                if let Some(&next) = plan_z.get(&(q.lookup()[0].as_str(), h.shapes[0].category())) {
                     if let Some(old) = q
                         .plan_z
                         .filter(|old| old.iter().zip(next).any(|(a, b)| (a - b).abs() > 1e-5))
                     {
-                        q.log.push(format!("{} · {} · PLAN Z von {:.2} bis {:.2} mm auf {:.2} bis {:.2} mm geändert",p.bezug.revision,h.pair[0],old[0],old[1],next[0],next[1]));
+                        q.log.push(format!("{} · {} · PLAN Z von {:.2} bis {:.2} mm auf {:.2} bis {:.2} mm geändert",p.bezug.revision,q.lookup()[0],old[0],old[1],next[0],next[1]));
                     }
                     q.plan_z = Some(next);
                 }
@@ -414,7 +432,7 @@ impl Issue {
 impl Stand {
     pub(super) fn report(&self, p: &Plan) -> Value {
         let models=self.models.iter().map(|m|json!({"model":m.name,"sourceProject":m.source,"revision":m.revision,"hash":m.hash,"originM":m.origin,"mmPerUnit":m.factor,"pointsMm":m.refs,"shiftMm":m.shift,"turnDeg":m.turn as f64*90.+m.angle,"confirmed":m.confirmed,"bodies":m.bodies.len(),"skipped":m.skipped})).collect::<Vec<_>>();
-        let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"planZmm":q.plan_z,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"part":h.shapes[0].part,"role":h.role(),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
-        json!({"format":"coordinate.report/1","supplements":self.form.extras,"volumeInventory":self.models.first().map(|m|p.volumes.inventory(m)),"fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
+        let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"checkedObjects":q.lookup(),"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"planZmm":q.plan_z,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"part":h.shapes[0].part,"role":h.role(),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
+        json!({"format":"coordinate.report/1","storeyBindings":self.form.bindings,"supplements":self.form.extras,"volumeInventory":self.models.first().map(|m|p.volumes.inventory(m)),"fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
     }
 }

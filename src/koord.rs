@@ -155,6 +155,8 @@ pub struct Hit {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
 pub struct Issue {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    replacement: Option<[String; 2]>,
     #[serde(default)]
     pub zoom: f64,
     #[serde(default)]
@@ -206,6 +208,7 @@ pub struct Stand {
 }
 #[derive(Default)]
 pub struct View {
+    mapping: BTreeMap<(String, String, String), (String, String)>,
     registration: Option<(String, TextureHandle)>,
     cde: cde::Session,
     author: String,
@@ -658,6 +661,11 @@ impl Hit {
             return key;
         }
         match self.shapes[0].kind.as_str() {
+            "LANDING" => "Podestfläche",
+            "FURNITURE" => "Möbel",
+            "BIM12" => "Mehrschichtdecke",
+            "DORMER" => "Gaube",
+            "ROOFLIGHT" => "Dachfenster",
             "HANDRAIL" => "Handlauf",
             "RAILING" => "Geländer",
             "TURNSTAIR" => "Podesttreppe",
@@ -676,7 +684,7 @@ impl Hit {
     }
     pub fn measurement(&self) -> String {
         let text = self.distance_text();
-        if self.role().is_empty() {
+        if self.role().is_empty() && !self.shapes[0].part.starts_with("BIM-10") {
             return text;
         }
         let part = &self.shapes[0].part;
@@ -813,7 +821,7 @@ impl Stand {
 pub fn plan_check(p: &Plan) -> R<Value> {
     let m = lieferung::Form::default().plan(p, [[0.; 3]; 2], &BTreeMap::new())?;
     Ok(
-        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"uncheckedSupplements":m.skipped.iter().filter(|s|s.starts_with("Prüfumfang")).count(),"freeBodies":p.volumes.bodies.len(),"volumeInventory":p.volumes.inventory(&m),"guardParts":m.bodies.iter().filter(|b|matches!(b.kind.as_str(),"HANDRAIL"|"RAILING")).count(),"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
+        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"unchecked":m.skipped,"ceilingLayers":m.bodies.iter().filter(|b|b.kind=="BIM12").count(),"furnitureParts":m.bodies.iter().filter(|b|b.kind=="FURNITURE").count(),"uncheckedSupplements":m.skipped.iter().filter(|s|s.starts_with("Prüfumfang")).count(),"freeBodies":p.volumes.bodies.len(),"volumeInventory":p.volumes.inventory(&m),"guardParts":m.bodies.iter().filter(|b|matches!(b.kind.as_str(),"HANDRAIL"|"RAILING")).count(),"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
     )
 }
 
@@ -824,3 +832,6 @@ mod ausbau;
 mod ergaenzung;
 #[path = "volumen.rs"]
 pub(crate) mod volumen;
+
+#[path = "zuordnung.rs"]
+mod zuordnung;

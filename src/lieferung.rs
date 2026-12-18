@@ -1,4 +1,6 @@
 use super::*;
+#[path = "wandform.rs"]
+mod wandform;
 #[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq)]
 struct Selection {
     name: String,
@@ -13,6 +15,8 @@ pub(super) struct Form {
     levels: BTreeMap<usize, String>,
     openings: BTreeMap<String, String>,
     overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) bindings: BTreeMap<String, (String, String)>,
     #[serde(default)]
     pub(super) extras: Vec<ergaenzung::Extra>,
 }
@@ -33,6 +37,70 @@ pub(super) fn numbers<const N: usize>(s: &str) -> R<[f64; N]> {
 }
 
 impl Form {
+    pub(super) fn storey<'a>(&'a self, p: &Plan, id: &str, original: &'a str) -> R<&'a str> {
+        match self.bindings.get(id) {
+            Some((v, d)) if d == &p.bezug.digest => Ok(v),
+            Some(_) => Err("Geschossbezug nach Revision neu bestätigen".into()),
+            None => Ok(original),
+        }
+    }
+    fn bindings_ui(&mut self, ui: &mut Ui, p: &Plan) -> bool {
+        let mut changed = false;
+        if p.volumes.furniture.is_empty() {
+            return false;
+        }
+        ui.collapsing("Möbel · Geschossbezug prüfen", |ui| {
+            ui.label(
+                "Ein Klick auf das Zielgeschoss bestätigt die Zuordnung für diese PLAN-Revision.",
+            );
+            ScrollArea::vertical()
+                .id_salt("furniture")
+                .max_height(240.)
+                .show(ui, |ui| {
+                    for piece in &p.volumes.furniture {
+                        ui.push_id(&piece.id, |ui| {
+                            ui.label(format!("{} · Quelle {}", piece.id, piece.level));
+                            let active = self
+                                .storey(p, &piece.id, &piece.level)
+                                .ok()
+                                .and_then(|v| {
+                                    p.bau.storeys.iter().position(|t| t.as_deref() == Some(v))
+                                })
+                                .and_then(|i| p.ebenen.get(i))
+                                .map(String::as_str)
+                                .unwrap_or("Zuordnung offen");
+                            ComboBox::from_id_salt("level")
+                                .selected_text(active)
+                                .show_ui(ui, |ui| {
+                                    for (i, key) in p.bau.storeys.iter().enumerate() {
+                                        if let Some(key) = key {
+                                            if ui
+                                                .button(format!("{} · {key}", p.ebenen[i]))
+                                                .clicked()
+                                            {
+                                                self.bindings.insert(
+                                                    piece.id.clone(),
+                                                    (key.clone(), p.bezug.digest.clone()),
+                                                );
+                                                changed = true;
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    }
+                                });
+                            if self.bindings.contains_key(&piece.id)
+                                && ui.button("PLAN-Bezug wiederherstellen").clicked()
+                            {
+                                self.bindings.remove(&piece.id);
+                                changed = true
+                            }
+                        });
+                    }
+                });
+        });
+        changed
+    }
+
     pub(super) fn elevation(&self, p: &Plan, i: usize) -> R<Option<f64>> {
         if let Some(value) = self.levels.get(&i).filter(|s| !s.trim().is_empty()) {
             return Ok(Some(numbers::<1>(value)?[0]));
@@ -183,6 +251,8 @@ impl Form {
                 model.skipped.push(format!("{} · Wandmaße offen", w.token));
                 continue;
             }
+            let profile = w.local.and_then(|id| p.volumes.forms.get(&id));
+            let mut profile_cuts = vec![];
             let mut cuts = vec![];
             let mut ok = true;
             for o in hosted.get(&w.token).into_iter().flatten() {
@@ -198,10 +268,21 @@ impl Form {
                         ok = false;
                         continue;
                     };
-                if a < 0. || b > len || a >= b || c < 0. || d > w.hoehe || c >= d {
+                if a < 0.
+                    || b > len
+                    || a >= b
+                    || c < 0.
+                    || (profile.is_none() && d > w.hoehe)
+                    || c >= d
+                {
                     return Err(format!("{} liegt außerhalb der Wand", o.token));
                 }
-                if o.art == "Tür"
+                if profile.is_some() {
+                    profile_cuts.push((
+                        o.local.ok_or("BIM-10 · lokale Öffnungskennung fehlt")?,
+                        [a, b, c, d],
+                    ));
+                } else if o.art == "Tür"
                     && !self
                         .overrides
                         .get(&o.token)
@@ -214,6 +295,27 @@ impl Form {
                 cuts.push([a, b, c, d])
             }
             if !ok {
+                continue;
+            }
+            if let Some(profile) = profile {
+                if p.teile
+                    .iter()
+                    .filter(|v| v.art == "Wand" && v.local == w.local)
+                    .count()
+                    != 1
+                {
+                    model.skipped.push(format!(
+                        "{} · BIM-10 Wandbezug mehrdeutig, ungeprüft",
+                        w.token
+                    ));
+                } else {
+                    match wandform::bodies(w, z, profile, &profile_cuts) {
+                        Ok(parts) => model.bodies.extend(parts),
+                        Err(e) => model
+                            .skipped
+                            .push(format!("{} · BIM-10 ungeprüft · {e}", w.token)),
+                    }
+                }
                 continue;
             }
             let mut xs = vec![0., len];
@@ -463,6 +565,7 @@ impl Stand {
  }
  });
  });
+ changed|=self.form.bindings_ui(ui,p);
  changed|=ergaenzung::editor(ui,p,&mut self.form.extras);
  apply=ui.button("Lieferung einlesen und abgleichen").clicked();
  });
@@ -579,6 +682,39 @@ fn eigene_lieferung_speichern() {
     crate::entwurf::speichern(&file, &p, &draft).unwrap();
     let copy = crate::entwurf::lesen(&file, &p).unwrap();
     assert_eq!(copy.koord.issues[0].state(), "Zugewiesen");
+    let mut s = copy.koord;
+    let guid = s.issues[0].guid.clone();
+    let mut answer = s.issues[0].clone();
+    answer.note = "Neue Kennung bestätigt".into();
+    let reply = bcf::export(&answer, &answer.hits[0], "R1").unwrap();
+    let old = s.issues[0].hits[0].pair[0].clone();
+    let new = "2234567890123456789010";
+    fs::write(
+        &v.paths[0],
+        super::faelle::IFC.replace("1234567890123456789012", new),
+    )
+    .unwrap();
+    s.form.models[0].revision = "Revision 2".into();
+    s.read_form(&p, &v).unwrap();
+    for m in &mut s.models {
+        m.confirmed = true
+    }
+    assert!(s.remap("M0", &old, new, "").is_err());
+    s.remap("M0", &old, new, "Bauteilliste R2").unwrap();
+    s.run_checks(&p).unwrap();
+    assert_eq!(s.issues.len(), 1);
+    assert_eq!(s.issues[0].hits[0].pair[0], new);
+    assert_eq!(s.issues[0].guid, guid);
+    assert_eq!(s.accept_bcf(&reply).unwrap(), 1);
+    assert_eq!(s.accept_bcf(&reply).unwrap(), 0);
+    let second = crate::entwurf::Stand {
+        koord: s.clone(),
+        ..Default::default()
+    };
+    let next_file = dir.join("stand2.json");
+    crate::entwurf::speichern(&next_file, &p, &second).unwrap();
+    assert_eq!(crate::entwurf::lesen(&next_file, &p).unwrap(), second);
+    fs::remove_file(next_file).unwrap();
     fs::write(&v.paths[0], "fremde Revision").unwrap();
     assert!(s.check_direct(&p, &v).is_err());
     for f in &v.paths {
