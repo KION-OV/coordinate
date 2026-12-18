@@ -245,6 +245,129 @@ pub(super) fn basement(b: &Free, z: f64, wall: f64, clear: f64) -> R<Body> {
         },
     )
 }
+fn underside(b: &Free, z: f64, roof: &[P]) -> R<Cap> {
+    let (s, c) = b.angle.ok_or("Firstwinkel fehlt")?.to_radians().sin_cos();
+    let normal = P::new(-s, c);
+    let (min, max) = roof
+        .iter()
+        .map(|p| normal.dot(*p))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+            (a.min(v), b.max(v))
+        });
+    let centre = min + (max - min) * b.ridge.ok_or("Firstlage fehlt")?;
+    let pitch = b.pitch.ok_or("Neigung fehlt")?.to_radians();
+    let slope = pitch.tan();
+    let peak = z - b.depth.ok_or("Dachdicke fehlt")? / pitch.cos()
+        + slope * (centre - min).max(max - centre);
+    Ok(Cap {
+        normal,
+        centre,
+        slope,
+        peak,
+    })
+}
+
+pub(in crate::koord) struct Tie {
+    cap: Cap,
+    outline: Vec<P>,
+    cuts: Vec<(String, [P; 4])>,
+    pub(in crate::koord) label: String,
+}
+impl Volumes {
+    pub(in crate::koord) fn tie(
+        &self,
+        p: &Plan,
+        form: &Form,
+        w: &crate::plan::Bauteil,
+        z: f64,
+        profile: &Value,
+    ) -> R<Option<Tie>> {
+        let head = &profile["head"];
+        if head.is_null() {
+            return Ok(None);
+        }
+        let num = w.local.ok_or("Wandkennung fehlt")?.to_string();
+        let key = profile["key"].as_str().ok_or("Profilkennung fehlt")?;
+        if key != w.token && !(w.token == format!("item/{num}") && key == num) {
+            return Err("Profil gehört zu anderer Wandrevision".into());
+        }
+        let id = head["roof"].as_str().ok_or("Dachbezug fehlt")?;
+        let b = self
+            .bodies
+            .iter()
+            .find(|b| b.id == id && b.kind == "roof")
+            .ok_or("Bezugsdach fehlt")?;
+        if !profile["end_height"].is_null() {
+            return Err("Endhöhe und Dachbindung widersprechen einander".into());
+        }
+        let gap = if head["gap"].is_null() {
+            form.detail(p, &format!("gap/{}", w.token))?
+                .ok_or("Anschlussfuge in Dachmaßen ergänzen")?
+                / 1000.
+        } else {
+            head["gap"].as_f64().ok_or("Anschlussfuge ungültig")?
+        };
+        if !(0.0..=2.).contains(&gap) {
+            return Err("Anschlussfuge außerhalb von 0 bis 2 m".into());
+        }
+        let mut base = b.z.ok_or("Dachkote fehlt")?;
+        if let Some(level) = &b.level {
+            let i = p
+                .bau
+                .storeys
+                .iter()
+                .position(|v| v.as_ref() == Some(level))
+                .ok_or("Dachebene unbekannt")?;
+            base += form.elevation(p, i)?.ok_or("Höhe der Dachebene fehlt")?;
+        }
+        let outline = ring(&b.ring)?;
+        let cap = underside(b, base - z - gap, &outline)?;
+        let cuts = b.cuts.iter().map(|h| (h.id.clone(), h.polygon())).collect();
+        let mut label = format!(
+            "Dach {id} · Dicke {:.2} mm · Anschlussfuge {:.2} mm",
+            b.depth.unwrap() * 1000.,
+            gap * 1000.
+        );
+        if !b.cuts.is_empty() {
+            label.push_str(" · lokale Anschlussprüfung mit Dachöffnungen")
+        }
+        Ok(Some(Tie {
+            cap,
+            outline,
+            cuts,
+            label,
+        }))
+    }
+}
+impl Tie {
+    pub(in crate::koord) fn plane(&self, mid: P, lean: f64) -> R<(P, f64, f64)> {
+        if lean.abs() * self.cap.slope >= 0.95 {
+            return Err("Wand und Dach nahezu parallel".into());
+        }
+        let side = self.cap.dist(mid).signum();
+        Ok((
+            self.cap.normal * (-side * self.cap.slope),
+            self.cap.peak + side * self.cap.slope * self.cap.centre,
+            side,
+        ))
+    }
+    pub(in crate::koord) fn check_strip(&self, foot: &[P; 4], side: f64) -> R<()> {
+        if foot.iter().any(|&p| self.cap.dist(p) * side < -1e-8) {
+            return Err("First durchquert Wandkopf · Wand in PLAN teilen".into());
+        }
+        if !contains(&self.outline, foot) {
+            return Err("Wandkopf außerhalb oder am Rand des Dachs".into());
+        }
+        for (id, cut) in &self.cuts {
+            if intersect(foot, cut) || inside(foot, cut[0]) || inside(cut, foot[0]) {
+                return Err(format!(
+                    "Dachöffnung {id} schneidet Wandkopf · Anschluss klären"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
 pub(super) fn gable(b: &Free, z: f64, wall: f64, plate: &[Pt], low: f64, high: f64) -> R<Body> {
     if !(0.08..=1.5).contains(&wall) || b.kind != "roof" {
         return Err("Dachabschluss am Satteldach mit 80 bis 1500 mm erforderlich".into());
@@ -264,25 +387,7 @@ pub(super) fn gable(b: &Free, z: f64, wall: f64, plate: &[Pt], low: f64, high: f
             return Err(format!("Dachöffnung {} liegt über der Giebelwand", h.id));
         }
     }
-    let (s, c) = b.angle.ok_or("Firstwinkel fehlt")?.to_radians().sin_cos();
-    let normal = P::new(-s, c);
-    let (min, max) = roof
-        .iter()
-        .map(|p| normal.dot(*p))
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
-            (a.min(v), b.max(v))
-        });
-    let centre = min + (max - min) * b.ridge.ok_or("Firstlage fehlt")?;
-    let pitch = b.pitch.ok_or("Neigung fehlt")?.to_radians();
-    let slope = pitch.tan();
-    let peak = z - b.depth.ok_or("Dachdicke fehlt")? / pitch.cos()
-        + slope * (centre - min).max(max - centre);
-    let cap = Cap {
-        normal,
-        centre,
-        slope,
-        peak,
-    };
+    let cap = underside(b, z, &roof)?;
     if outer
         .iter()
         .chain(&support)

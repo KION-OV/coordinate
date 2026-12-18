@@ -18,6 +18,8 @@ pub(super) struct Form {
     #[serde(default)]
     pub(super) bindings: BTreeMap<String, (String, String)>,
     #[serde(default)]
+    pub(super) details: BTreeMap<String, volumen::Detail>,
+    #[serde(default)]
     pub(super) extras: Vec<ergaenzung::Extra>,
 }
 pub(super) fn numbers<const N: usize>(s: &str) -> R<[f64; N]> {
@@ -172,7 +174,8 @@ impl Form {
             }
             model.bodies.push(body);
         }
-        p.volumes.add(p, self, &mut model)?;
+        let volumes = p.volumes.resolved(p, self)?;
+        volumes.add(p, self, &mut model)?;
         ergaenzung::add(p, &self.extras, &mut model)?;
         let mut hosted = BTreeMap::<_, Vec<_>>::new();
         for o in &p.teile {
@@ -309,7 +312,9 @@ impl Form {
                         w.token
                     ));
                 } else {
-                    match wandform::bodies(w, z, profile, &profile_cuts) {
+                    match volumes.tie(p, self, w, z, profile).and_then(|tie| {
+                        wandform::bodies(w, z, profile, &profile_cuts, tie.as_ref())
+                    }) {
                         Ok(parts) => model.bodies.extend(parts),
                         Err(e) => model
                             .skipped
@@ -565,6 +570,7 @@ impl Stand {
  }
  });
  });
+ changed|=self.form.details_ui(ui,p);
  changed|=self.form.bindings_ui(ui,p);
  changed|=ergaenzung::editor(ui,p,&mut self.form.extras);
  apply=ui.button("Lieferung einlesen und abgleichen").clicked();

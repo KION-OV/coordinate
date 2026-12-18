@@ -310,6 +310,14 @@ impl Stand {
                                                 lo / 1000.,
                                                 hi / 1000.
                                             ));
+                                            if matches!(
+                                                kind,
+                                                "DORMER" | "ROOFLIGHT" | "LANDING" | "ROOF"
+                                            ) {
+                                                for part in &parts {
+                                                    ui.label(&part.part);
+                                                }
+                                            }
                                             ergaenzung::preview(ui, &parts, 1);
                                             ergaenzung::preview(ui, &parts, 2);
                                         }
@@ -665,10 +673,14 @@ impl Stand {
                 "Mehrschichtdecke" if h.pair[0].starts_with("local:") => {
                     "Lokaler Projektbezug über decke/id. Kein PLAN-Token."
                 }
-                "Podestfläche"
-                | "Möbel"
-                | "Gaube"
-                | "Dachfenster"
+                "Podestfläche" | "Dachfenster" | "Gaube" => {
+                    if h.shapes[0].open {
+                        "Nur Flächenabstand. Fehlende Stärke unter Dachmaße und Podest ergänzen."
+                    } else {
+                        "Bauteilstärke und Herkunft siehe Treffer und Prüfprotokoll."
+                    }
+                }
+                "Möbel"
                 | "Mehrschichtdecke"
                 | "Kellerplatte"
                 | "Kellerwand"

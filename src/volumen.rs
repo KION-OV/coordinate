@@ -2,6 +2,7 @@
 use super::*;
 #[path = "abschluss.rs"]
 mod abschluss;
+pub(super) use abschluss::Tie;
 #[path = "fundament.rs"]
 mod fundament;
 use crate::plan::Pt;
@@ -28,6 +29,9 @@ mod moebel;
 pub(crate) use moebel::Piece;
 #[path = "dachausbau.rs"]
 mod dachausbau;
+#[path = "dachmasse.rs"]
+mod dachmasse;
+pub(super) use dachmasse::Detail;
 #[path = "decke.rs"]
 mod decke;
 pub(crate) use decke::Decke;
@@ -201,7 +205,21 @@ impl Volumes {
             }
             let detail = |e: String| format!("{} · {} · {e}", b.id, b.label);
             abschluss::validate_outline(b).map_err(detail)?;
-            m.bodies.push(b.solid(z)?);
+            let mut solid = b.solid(z)?;
+            if b.kind == "roof" {
+                let origin = if form.details.contains_key(&format!("roof/{}", b.id)) {
+                    "lokal"
+                } else {
+                    "PLAN"
+                };
+                solid.part = format!(
+                    "{} · Dachdicke {:.2} mm ({origin}) · {} Ausschnitte",
+                    b.label,
+                    b.depth.unwrap() * 1000.,
+                    b.cuts.len()
+                );
+            }
+            m.bodies.push(solid);
             if b.kind == "basement" {
                 match (b.wall, b.clear) {
                     (Some(w), Some(h)) => m
@@ -679,6 +697,15 @@ impl Volumes {
                 b.level.as_deref().unwrap_or("Projektnull"),
                 b.cuts.iter().map(|c| c.id.as_str()).collect(),
             );
+        }
+        let mut heads = HashSet::new();
+        for b in &m.bodies {
+            if b.kind == "LANDING" {
+                add(&b.id, "Podest", &b.part, vec![])
+            }
+            if b.kind == "WAND" && b.part.contains(" · Dach ") && heads.insert(&b.id) {
+                add(&b.id, "Dachgebundene Wand", &b.part, vec![])
+            }
         }
         for f in &self.footings.items {
             add(&f.id, &f.label, f.reference(), vec![])

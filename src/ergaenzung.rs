@@ -45,6 +45,11 @@ impl Body {
             .map(|(key, _)| key)
     }
     pub(super) fn category(&self) -> String {
+        if matches!(self.kind.as_str(), "DORMER" | "ROOFLIGHT") {
+            if let Some(cut) = self.part.split(" · ").nth(1) {
+                return format!("{} {cut}", self.kind);
+            }
+        }
         if let Some(key) = self.manual_key() {
             format!("{} {key}", self.kind)
         } else {

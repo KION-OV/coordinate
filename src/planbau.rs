@@ -65,6 +65,7 @@ impl Stair {
 }
 #[derive(Clone, Default)]
 pub struct Bau {
+    pub ground: usize,
     pub z: Vec<Option<f64>>,
     pub storeys: Vec<Option<String>>,
     pub clear: Vec<Option<f64>>,
@@ -125,6 +126,7 @@ impl Bau {
             return Err("Geschosszuordnung widersprüchlich".into());
         }
         let g = house.datum.ground;
+        out.ground = g;
         if !house.levels.is_empty() {
             out.z[g] = Some(house.datum.offset);
         }

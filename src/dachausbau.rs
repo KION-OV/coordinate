@@ -1,4 +1,4 @@
-//! PLAN zeichnet diese Ausbauteile nur als Flächen. Keine erfundene Dicke.
+//! PLAN 556cd13 · vertikale Schnittdicken aus Attic::spans, sonst nur belegte Maße.
 use super::*;
 fn surface(id: &str, kind: &str, part: String, faces: Vec<[V; 3]>) -> R<Body> {
     let mut b = crate::geometrie::body(id.into(), kind.into(), faces);
@@ -9,10 +9,30 @@ fn surface(id: &str, kind: &str, part: String, faces: Vec<[V; 3]>) -> R<Body> {
     }
     Ok(b)
 }
+fn extrude(id: &str, kind: &str, part: String, points: &[V], offset: V) -> R<Body> {
+    let shift = |p: V| std::array::from_fn(|i| p[i] + offset[i]);
+    let mut faces = Vec::new();
+    for i in 2..points.len() {
+        let [a, b, c] = [points[0], points[i - 1], points[i]];
+        faces.extend([[a, b, c], [shift(c), shift(b), shift(a)]]);
+    }
+    for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+        faces.extend([[a, shift(a), shift(b)], [a, shift(b), b]]);
+    }
+    if !crate::geometrie::closed(&faces) {
+        return Err("Ausbaukörper offen".into());
+    }
+    let mut body = crate::geometrie::body(id.into(), kind.into(), faces);
+    body.part = part;
+    if !valid(&body) {
+        return Err("Ausbaukörper ungültig".into());
+    }
+    Ok(body)
+}
 fn panel([a, b, c, d]: [V; 4]) -> Vec<[V; 3]> {
     vec![[a, b, c], [a, c, d]]
 }
-fn attic(b: &Free, p: &Plan, form: &Form, key: &str, dormer: bool) -> R<Body> {
+fn attic(b: &Free, p: &Plan, form: &Form, key: &str, dormer: bool) -> R<Vec<Body>> {
     if b.kind != "roof" || b.gable.is_none() || b.angle != Some(0.) || b.ring.len() < 3 {
         return Err("Satteldach fehlt".into());
     }
@@ -51,12 +71,13 @@ fn attic(b: &Free, p: &Plan, form: &Form, key: &str, dormer: bool) -> R<Body> {
     };
     let corners = [at(l.x, l.y), at(r.x, l.y), at(r.x, r.y), at(l.x, r.y)];
     if !dormer {
-        return surface(
+        return Ok(vec![extrude(
             &b.id,
             "ROOFLIGHT",
-            format!("Dachfenster · {key}"),
-            panel(corners),
-        );
+            format!("Dachfenster · {key} · PLAN 35 mm vertikal"),
+            &corners,
+            [0., 0., -35.],
+        )?]);
     }
     let [a, b1, c, d] = corners;
     let head = a[2] - 90.;
@@ -65,12 +86,64 @@ fn attic(b: &Free, p: &Plan, form: &Form, key: &str, dormer: bool) -> R<Body> {
     }
     let e = [d[0], d[1], head];
     let f = [c[0], c[1], head];
-    let mut faces = vec![[a, d, e], [b1, f, c]];
-    faces.extend(panel([a, b1, f, e]));
-    faces.extend(panel([d, c, f, e]));
-    surface(&b.id, "DORMER", format!("Gaube · {key}"), faces)
+    let mut parts = vec![extrude(
+        &b.id,
+        "DORMER",
+        format!("Gaubendach · {key} · PLAN 90 mm vertikal"),
+        &[a, b1, f, e],
+        [0., 0., -90.],
+    )?];
+    let side = form.detail(p, &format!("side/{key}"))?;
+    let front = form.detail(p, &format!("front/{key}"))?;
+    if let Some(t) = side {
+        if 2. * t >= b1[0] - a[0] {
+            return Err(format!("Gaube {key} · Wangen schließen die Öffnung"));
+        }
+        for (face, dir, name) in [([a, d, e], 1., "links"), ([b1, f, c], -1., "rechts")] {
+            parts.push(extrude(
+                &b.id,
+                "DORMER",
+                format!("Gaubenwange {name} · {key} · lokal {t} mm"),
+                &face,
+                [dir * t, 0., 0.],
+            )?);
+        }
+    } else {
+        for (face, name) in [([a, d, e], "links"), ([b1, f, c], "rechts")] {
+            parts.push(surface(
+                &b.id,
+                "DORMER",
+                format!("Gaubenwange {name} · {key} · Stärke offen"),
+                vec![face],
+            )?);
+        }
+    }
+    let face = [d, c, f, e];
+    if let Some(t) = front {
+        if t >= d[1] - a[1] {
+            return Err(format!("Gaube {key} · Fronttiefe zu groß"));
+        }
+        parts.push(extrude(
+            &b.id,
+            "DORMER",
+            format!("Gaubenfront · {key} · lokal {t} mm"),
+            &face,
+            [0., -t, 0.],
+        )?);
+    } else {
+        parts.push(surface(
+            &b.id,
+            "DORMER",
+            format!("Gaubenfront · {key} · Stärke offen"),
+            panel(face),
+        )?);
+    }
+    Ok(parts)
 }
 fn landing(p: &Plan, form: &Form, value: &Value) -> R<Body> {
+    if p.bau.ground != 1 || p.ebenen.len() < 3 {
+        return Err("Geschossbezug des Podests prüfen".into());
+    }
     let stair = |i| {
         p.bau
             .stairs
@@ -97,37 +170,76 @@ fn landing(p: &Plan, form: &Form, value: &Value) -> R<Body> {
     let t = b.start.y + b.width / 2.;
     let corners =
         [[x, y, h], [x + depth, y, h], [x + depth, t, h], [x, t, h]].map(|q| q.map(|v| v * 1000.));
-    surface(
-        id,
-        "LANDING",
-        format!("Podest am Antritt von {upper} · Bezug Unterlauf {id}"),
-        panel(corners),
-    )
+    let name = format!("Podest am Antritt von {upper} · Bezug Unterlauf {id}");
+    if let Some(t) = form.detail(p, &format!("landing/{id}"))? {
+        if form.elevation(p, 0)?.is_none_or(|low| h - t / 1000. <= low) {
+            return Err("Podest reicht bis ins untere Geschoss oder Bezug fehlt".into());
+        }
+        extrude(
+            id,
+            "LANDING",
+            format!("{name} · lokal {t} mm"),
+            &corners,
+            [0., 0., -t],
+        )
+    } else {
+        surface(
+            id,
+            "LANDING",
+            format!("{name} · Stärke offen"),
+            panel(corners),
+        )
+    }
 }
 pub(super) fn add(vol: &Volumes, p: &Plan, form: &Form, m: &mut Model, v: &Value) {
     let a = &v["attic"];
-    for field in ["light", "dormer"] {
-        if a[field].is_null() {
-            continue;
-        }
-        let host = a["host"].as_str().unwrap_or("");
-        let key = a[field].as_str().unwrap_or("");
-        match vol
-            .bodies
-            .iter()
-            .find(|b| b.id == host)
-            .ok_or_else(|| "Dach fehlt".to_string())
-            .and_then(|b| attic(b, p, form, key, field == "dormer"))
-        {
-            Ok(body) => m.bodies.push(body),
-            Err(e) => m
-                .skipped
-                .push(format!("{host} · {key} · Dachausbau ungeprüft · {e}")),
+    if a["light"].is_string() && a["light"] == a["dormer"] {
+        m.skipped.push(format!(
+            "{} · Dachöffnung doppelt belegt, Gaube und Dachfenster ungeprüft",
+            a["host"].as_str().unwrap_or("Dach")
+        ));
+    } else {
+        for field in ["light", "dormer"] {
+            if a[field].is_null() {
+                continue;
+            }
+            let host = a["host"].as_str().unwrap_or("");
+            let key = a[field].as_str().unwrap_or("");
+            match vol
+                .bodies
+                .iter()
+                .find(|b| b.id == host)
+                .ok_or_else(|| "Dach fehlt".to_string())
+                .and_then(|b| attic(b, p, form, key, field == "dormer"))
+            {
+                Ok(parts) => {
+                    for part in parts {
+                        if part.open {
+                            m.skipped.push(format!(
+                                "Prüfumfang · {host} · {} · Dachmaße ergänzen",
+                                part.part
+                            ))
+                        }
+                        m.bodies.push(part)
+                    }
+                }
+                Err(e) => m
+                    .skipped
+                    .push(format!("{host} · {key} · Dachausbau ungeprüft · {e}")),
+            }
         }
     }
     if !v["landing"].is_null() {
         match landing(p, form, &v["landing"]) {
-            Ok(body) => m.bodies.push(body),
+            Ok(body) => {
+                if body.open {
+                    m.skipped.push(format!(
+                        "Prüfumfang · {} · Dachmaße und Podest ergänzen",
+                        body.part
+                    ))
+                }
+                m.bodies.push(body)
+            }
             Err(e) => m.skipped.push(format!("Podest ungeprüft · {e}")),
         }
     }

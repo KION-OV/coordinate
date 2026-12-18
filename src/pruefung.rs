@@ -1,6 +1,11 @@
 use super::*;
+fn same_role(a: &Hit, b: &Hit) -> bool {
+    a.role() == b.role()
+        && (!matches!(a.shapes[0].kind.as_str(), "DORMER" | "ROOFLIGHT")
+            || a.shapes[0].category() == b.shapes[0].category())
+}
 fn same(a: &Hit, b: &Hit) -> bool {
-    a.models == b.models && a.pair == b.pair && a.role() == b.role()
+    a.models == b.models && a.pair == b.pair && same_role(a, b)
 }
 fn near(a: &Hit, b: &Hit) -> bool {
     same(a, b) && dist(a.point, b.point) <= 800.
@@ -113,7 +118,11 @@ impl Stand {
                         let (point, gap) = measure(&a, &b);
                         let surface = a.open || b.open;
                         if surface {
-                            uncertain.insert((models.clone(), pair.clone()));
+                            uncertain.insert((
+                                models.clone(),
+                                pair.clone(),
+                                if i == 0 { a.category() } else { String::new() },
+                            ));
                         }
                         if gap >= self.rule as f64 - 1e-7 && !(surface && gap <= 1e-6) {
                             if tracked.contains(&(models.clone(), pair.clone())) {
@@ -166,7 +175,7 @@ impl Stand {
                     self.issues[i]
                         .hits
                         .iter()
-                        .any(|old| old.role() == h.role() && dist(h.point, old.point) < 1.)
+                        .any(|old| same_role(old, &h) && dist(h.point, old.point) < 1.)
                 })
             });
             let bucket = buckets.entry(key).or_default();
@@ -203,7 +212,7 @@ impl Stand {
                         && self.issues[*k]
                             .hits
                             .iter()
-                            .any(|x| x.role() == h.role() && dist(x.point, h.point) <= 800.)
+                            .any(|x| same_role(x, h) && dist(x.point, h.point) <= 800.)
                 })
                 .min_by(|a, b| {
                     let d = |k: usize| {
@@ -223,6 +232,9 @@ impl Stand {
                     ));
                     if !h.role().is_empty() {
                         guid = uuid(&format!("{guid}:{}", h.role()));
+                        if matches!(h.shapes[0].kind.as_str(), "DORMER" | "ROOFLIGHT") {
+                            guid = uuid(&format!("{guid}:{}", h.shapes[0].category()))
+                        }
                     }
                     if !guids.insert(guid.clone()) {
                         guid = uuid(&format!("{guid}:{}", h.key))
@@ -277,8 +289,16 @@ impl Stand {
                 let pair = q.lookup().clone();
                 let mut current = h.clone();
                 current.pair = pair.clone();
-                let unverified = uncertain.contains(&(h.models.clone(), pair.clone()))
-                    || (0..2).any(|i| partial.contains(&(h.models[i].clone(), pair[i].clone())))
+                let unverified = uncertain.contains(&(
+                    h.models.clone(),
+                    pair.clone(),
+                    if h.models[0] == "PLAN" {
+                        h.shapes[0].category()
+                    } else {
+                        String::new()
+                    },
+                )) || (0..2)
+                    .any(|i| partial.contains(&(h.models[i].clone(), pair[i].clone())))
                     || q.counts != counts(&current);
                 q.status = if unverified {
                     "Nicht prüfbar".into()
@@ -433,6 +453,6 @@ impl Stand {
     pub(super) fn report(&self, p: &Plan) -> Value {
         let models=self.models.iter().map(|m|json!({"model":m.name,"sourceProject":m.source,"revision":m.revision,"hash":m.hash,"originM":m.origin,"mmPerUnit":m.factor,"pointsMm":m.refs,"shiftMm":m.shift,"turnDeg":m.turn as f64*90.+m.angle,"confirmed":m.confirmed,"bodies":m.bodies.len(),"skipped":m.skipped})).collect::<Vec<_>>();
         let issues=self.issues.iter().map(|q|json!({"guid":q.guid,"checkedObjects":q.lookup(),"title":q.title,"state":q.state(),"finding":q.status,"owner":q.owner,"question":q.note,"comments":q.comments,"history":q.log,"planZmm":q.plan_z,"currentHits":q.active(),"evidence":q.hits.iter().map(|h|json!({"id":h.key,"models":h.models,"objects":h.pair,"xyzM":h.point.map(|v|v/1000.),"part":h.shapes[0].part,"role":h.role(),"measurement":h.measurement()})).collect::<Vec<_>>()})).collect::<Vec<_>>();
-        json!({"format":"coordinate.report/1","storeyBindings":self.form.bindings,"supplements":self.form.extras,"volumeInventory":self.models.first().map(|m|p.volumes.inventory(m)),"fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
+        json!({"format":"coordinate.report/1","roofAndLandingDimensions":self.form.details,"storeyBindings":self.form.bindings,"supplements":self.form.extras,"volumeInventory":self.models.first().map(|m|p.volumes.inventory(m)),"fixtureOnly":p.bezug.beispiel,"plan":p.bezug,"run":self.run,"models":models,"targetMm":self.target,"minimumMm":self.rule,"classes":self.classes,"groupRadiusMm":800,"issues":issues})
     }
 }

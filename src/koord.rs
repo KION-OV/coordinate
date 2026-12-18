@@ -340,6 +340,9 @@ impl Stand {
         }
         if self.run.is_some() && self.models.len() == 3 && !p.bezug.beispiel {
             ergaenzung::verify(p, &self.form.extras, &self.models[0])?;
+            if !self.form.details.is_empty() {
+                p.volumes.resolved(p, &self.form)?;
+            }
         }
         if self.run.is_some() && self.models.len() == 3 && !p.bezug.beispiel {
             let parts = self.models[0]
@@ -821,7 +824,7 @@ impl Stand {
 pub fn plan_check(p: &Plan) -> R<Value> {
     let m = lieferung::Form::default().plan(p, [[0.; 3]; 2], &BTreeMap::new())?;
     Ok(
-        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"unchecked":m.skipped,"ceilingLayers":m.bodies.iter().filter(|b|b.kind=="BIM12").count(),"furnitureParts":m.bodies.iter().filter(|b|b.kind=="FURNITURE").count(),"uncheckedSupplements":m.skipped.iter().filter(|s|s.starts_with("Prüfumfang")).count(),"freeBodies":p.volumes.bodies.len(),"volumeInventory":p.volumes.inventory(&m),"guardParts":m.bodies.iter().filter(|b|matches!(b.kind.as_str(),"HANDRAIL"|"RAILING")).count(),"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
+        json!({"elevationM":p.bau.z,"storeys":p.bau.storeys,"openings":p.bau.cuts.len(),"layers":p.bau.layers.len(),"bodies":m.bodies.len(),"missing":p.bau.missing,"unchecked":m.skipped,"roofDetails":m.bodies.iter().filter(|b|matches!(b.kind.as_str(),"ROOF"|"DORMER"|"ROOFLIGHT"|"LANDING")||b.part.contains(" · Dach ")).map(|b|json!({"object":b.id,"part":b.part,"open":b.open,"bottomMm":b.lo[2],"topMm":b.hi[2]})).collect::<Vec<_>>(),"ceilingLayers":m.bodies.iter().filter(|b|b.kind=="BIM12").count(),"furnitureParts":m.bodies.iter().filter(|b|b.kind=="FURNITURE").count(),"uncheckedSupplements":m.skipped.iter().filter(|s|s.starts_with("Prüfumfang")).count(),"freeBodies":p.volumes.bodies.len(),"volumeInventory":p.volumes.inventory(&m),"guardParts":m.bodies.iter().filter(|b|matches!(b.kind.as_str(),"HANDRAIL"|"RAILING")).count(),"stairFlights":p.bau.stairs.len(),"stairParts":m.bodies.iter().filter(|b|b.kind=="STAIR").count(),"doorLeaves":m.bodies.iter().filter(|b|b.kind=="DOORLEAF").count(),"swingZones":m.bodies.iter().filter(|b|b.kind=="DOORSWING").count(),"wallParts":m.bodies.iter().filter(|b|b.kind=="WAND").count()}),
     )
 }
 

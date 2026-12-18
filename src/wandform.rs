@@ -22,9 +22,10 @@ pub(super) fn bodies(
     z: f64,
     profile: &Value,
     cuts: &[(u32, [f64; 4])],
+    tie: Option<&volumen::Tie>,
 ) -> R<Vec<Body>> {
     let f: Profile = serde_json::from_value(profile.clone()).map_err(|e| e.to_string())?;
-    if f.head.is_some() {
+    if f.head.is_some() != tie.is_some() {
         return Err("Dachgebundener Wandkopf · Geometrie ergänzen".into());
     }
     let c = w.laenge();
@@ -50,8 +51,7 @@ pub(super) fn bodies(
     };
     let origin = DVec2::new(w.a.x, w.a.y);
     let dir = (DVec2::new(w.b.x, w.b.y) - origin) / c;
-    let top = |s: f64| w.hoehe + (height - w.hoehe) * s / len;
-    let at = |s: f64, q: usize, h: f64| {
+    let station = |s: f64| {
         let a = (s - len / 2.) * k;
         let (sin, cos) = a.sin_cos();
         let loc = if k == 0. {
@@ -59,11 +59,58 @@ pub(super) fn bodies(
         } else {
             origin + dir * (c / 2. + sin / k) + dir.perp() * (bow - 2. * (a / 2.).sin().powi(2) / k)
         };
-        let d = (q as f64 - 0.5) * (w.dicke + (depth - w.dicke) * s / len) + h * f.lean;
-        let p = loc + (dir * sin + dir.perp() * cos) * d;
+        (loc, dir * sin + dir.perp() * cos)
+    };
+    let plane = tie
+        .map(|t| t.plane(station(len / 2.).0, f.lean))
+        .transpose()?;
+    let base = |s: f64, q: usize| {
+        let (p, v) = station(s);
+        (
+            p + v * ((q as f64 - 0.5) * (w.dicke + (depth - w.dicke) * s / len)),
+            v,
+        )
+    };
+    let top = |s: f64, q: usize| {
+        if let Some((g, offset, _)) = plane {
+            let (p, v) = base(s, q);
+            (offset + g.dot(p)) / (1. - f.lean * g.dot(v))
+        } else {
+            w.hoehe + (height - w.hoehe) * s / len
+        }
+    };
+    let point = |s: f64, q: usize, h: f64| {
+        let (p, v) = base(s, q);
+        p + v * (h * f.lean)
+    };
+    let at = |s: f64, q: usize, h: f64| {
+        let p = point(s, q, h);
         [p.x, p.y, z + h].map(|v| v * 1000.)
     };
-    if k.abs() * (depth.max(w.dicke) / 2. + f.lean.abs() * height.max(w.hoehe)) >= 1. {
+    let mut high = height.max(w.hoehe);
+    if let (Some(t), Some((_, _, side))) = (tie, plane) {
+        high = 0.;
+        let n = if k == 0. {
+            1
+        } else {
+            (len / 0.025).ceil() as usize
+        };
+        let mut previous: Option<[DVec2; 2]> = None;
+        for i in 0..=n {
+            let s = len * i as f64 / n as f64;
+            let h = [top(s, 0), top(s, 1)];
+            if h.iter().any(|x| !(0.05..=100.).contains(x)) {
+                return Err(format!("Wandhöhe bei {s:.3} m ungültig"));
+            }
+            high = high.max(h[0]).max(h[1]);
+            let edge = [point(s, 0, h[0]), point(s, 1, h[1])];
+            if let Some([a, b]) = previous {
+                t.check_strip(&[a, edge[0], edge[1], b], side)?;
+            }
+            previous = Some(edge);
+        }
+    }
+    if k.abs() * (depth.max(w.dicke) / 2. + f.lean.abs() * high) > 0.93 {
         return Err("Wand krümmt sich über den Mittelpunkt".into());
     }
     let mut holes = vec![];
@@ -77,7 +124,7 @@ pub(super) fn bodies(
             left[q] < 0.
                 || right[q] > len
                 || right[q] - left[q] < 0.01
-                || hi >= top(left[q]).min(top(right[q]))
+                || hi + 0.001 > top(left[q], q).min(top(right[q], q))
         }) {
             return Err(format!("Öffnung #{id} schneidet Profilrand"));
         }
@@ -106,10 +153,13 @@ pub(super) fn bodies(
                     if i < 4 {
                         lo
                     } else {
-                        hi.unwrap_or_else(|| top(s))
+                        hi.unwrap_or_else(|| top(s, q))
                     },
                 )
             };
+            if hi.is_none() && (0..4).any(|i| vertex(i + 4)[2] - vertex(i)[2] < 1. - 1e-7) {
+                return Err("Öffnung schneidet den Wandkopf".into());
+            }
             let faces = [
                 [0, 2, 3, 1],
                 [4, 5, 7, 6],
@@ -126,6 +176,14 @@ pub(super) fn bodies(
                 return Err("Profilnetz fehlerhaft".into());
             }
             body.part = format!("BIM-10 · Abschnitt {}", out.len() + 1);
+            if let Some(t) = tie {
+                body.part.push_str(&format!(
+                    " · {} · Bauteiloberkante {:.2} bis {:.2} mm",
+                    t.label,
+                    (4..8).map(|i| vertex(i)[2]).fold(f64::INFINITY, f64::min),
+                    body.hi[2]
+                ))
+            }
             out.push(body)
         }
         Ok(())
@@ -156,7 +214,7 @@ fn bogen_mit_laibung() -> R<()> {
         bezug: None,
     };
     let profile = json!({"bow":0.5,"lean":0.1,"end_depth":0.3,"end_height":4.0,"openings":{"2":{"start":0.05,"end":0.05}}});
-    let parts = bodies(&w, 0., &profile, &[(2, [1.5, 2.5, 0., 2.])])?;
+    let parts = bodies(&w, 0., &profile, &[(2, [1.5, 2.5, 0., 2.])], None)?;
     let gap = |z| {
         let probe = volumen::block(
             "X",

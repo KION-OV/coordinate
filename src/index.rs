@@ -124,7 +124,13 @@ pub(super) fn partial(models: &[Model]) -> BTreeSet<(String, String)> {
                 ids.insert((m.name.clone(), id.into()));
             }
         }
-        for b in m.bodies.iter().filter(|b| b.open) {
+        // Eine offene Gaubenwange sperrt nicht die Nachprüfung des geschlossenen
+        // Dachfensters am selben Dach. Offene Paare prüft calculate je Kategorie.
+        for b in m
+            .bodies
+            .iter()
+            .filter(|b| b.open && !(m.name == "PLAN" && b.kind == "DORMER"))
+        {
             ids.insert((m.name.clone(), b.id.clone()));
         }
     }
