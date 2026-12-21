@@ -1,5 +1,7 @@
 # KIONOV.coordinate
 
+[PLAN-Modell in 3D öffnen, schneiden und messen](docs/Ansicht3D.md)
+
 **BIM-Koordination** · Entwicklungsstand 0.1.0
 
 Zwei IFC-Fachmodelle am schreibgeschützten PLAN-Projekt ausrichten, Durchdringungen und Mindestabstände prüfen, Rückfragen als BCF 3.0 austauschen und neue Revisionen vergleichen.

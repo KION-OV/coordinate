@@ -43,6 +43,8 @@ impl Bauteil {
 }
 #[derive(Clone)]
 pub struct Plan {
+    pub raummodell: ansicht3d::plan::Grundlage,
+    pub raumkennung: String,
     pub bau: Bau,
     pub volumes: crate::koord::volumen::Volumes,
     pub source_path: Option<std::path::PathBuf>,
@@ -55,6 +57,8 @@ pub struct Plan {
 }
 #[derive(Deserialize)]
 struct Header {
+    #[serde(rename = "modelId")]
+    modell: Option<String>,
     #[serde(default)]
     other: Vec<Entry>,
     book: Book,
@@ -185,6 +189,8 @@ impl Plan {
             }
         }
         Self {
+            raummodell: ansicht3d::plan::Grundlage::beispiel(BEISPIEL),
+            raumkennung: d["base"]["modelId"].as_str().unwrap_or_default().into(),
             bau: Default::default(),
             volumes: Default::default(),
             source_path: None,
@@ -207,8 +213,29 @@ impl Plan {
     }
     pub fn oeffnen(path: &Path, stop: &AtomicBool) -> Result<Self, String> {
         let (bild, rev) = kplan::load(path, stop)?;
+        // Das geprüfte Abbild wird genau einmal gelesen. Die Ansicht hat
+        // keinen eigenen Dateizugriff und erhält nur die Objektgeometrie.
+        let raummodell = ansicht3d::plan::Grundlage::kplan(
+            &bild.project,
+            bild.rows.iter().map(|(token, row)| ansicht3d::plan::Zeile {
+                token,
+                geschoss: row.floor,
+                lokal: row.local,
+                klasse: &row.class,
+                wand: row.host.as_deref(),
+                daten: &row.payload,
+            }),
+            rev.number,
+            &rev.digest,
+        );
         let mut h: Header = serde_json::from_slice(&bild.project)
             .map_err(|e| format!("Projektkopf unbekannt. {e}"))?;
+        let raumkennung = h
+            .modell
+            .as_ref()
+            .or(h.book.meta.model_id.as_ref())
+            .unwrap_or(&h.book.meta.uid)
+            .clone();
         let n = h.levels.len();
         if !(1..=512).contains(&n) || h.book.meta.uid.trim().is_empty() {
             return Err("Projekt- oder Geschosskennung fehlt.".into());
@@ -344,6 +371,8 @@ impl Plan {
         }
         let meta = h.book.meta;
         Ok(Self {
+            raummodell,
+            raumkennung,
             bau,
             volumes: h.book.volumes,
             source_path: Some(path.to_owned()),
