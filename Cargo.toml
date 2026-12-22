@@ -2,6 +2,7 @@
 name = "kionov-coordinate"
 version = "0.1.0"
 edition = "2021"
+license = "AGPL-3.0-only"
 publish = false
 description = "KIONOV.coordinate · BIM-Koordination mit KIONOV.plan"
 
